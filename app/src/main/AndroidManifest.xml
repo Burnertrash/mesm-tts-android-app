@@ -1,14 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <uses-permission android:name="android.permission.INTERNET" />
-
     <application
         android:allowBackup="true"
         android:label="Mesm TTS (Heart v3/v4)"
         android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
 
-        <!-- Settings & Voice Selector Activity -->
+        <!-- Main App & Engine Settings -->
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -18,6 +16,26 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.speech.tts.engine.CONFIGURE_ENGINE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Android System "Check Voice Data" Handler -->
+        <activity
+            android:name=".CheckVoiceData"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.tts.engine.CHECK_TTS_DATA" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Android System "Play Sample" Text Handler -->
+        <activity
+            android:name=".GetSampleText"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.tts.engine.GET_SAMPLE_TEXT" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
