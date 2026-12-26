@@ -13,22 +13,40 @@ jobs:
 
       - name: Download Offline Heart v3/v4 Assets
         run: |
-          mkdir -p app/src/main/assets/paradee/models
-          mkdir -p app/src/main/assets/paradee/engine
+          mkdir -p app/src/main/assets/paradee
           BASE="https://mesmer.tools"
+          
+          # 1. Download paradee.mjs from the exact /paradee/v3/ path
           curl -fL "$BASE/paradee.mjs" -o app/src/main/assets/paradee/paradee.mjs
-          curl -fL "$BASE/us.plx2" -o app/src/main/assets/paradee/us.plx2
-          curl -fL "$BASE/models/v3.pdn" -o app/src/main/assets/paradee/models/v3.pdn || \
-            curl -fL "https://huggingface.co" -o app/src/main/assets/paradee/models/v3.pdn
-          curl -fL "$BASE/models/v4.pdn" -o app/src/main/assets/paradee/models/v4.pdn || \
-            curl -fL "https://huggingface.co" -o app/src/main/assets/paradee/models/v4.pdn
-          # Fetch whichever WASM filenames paradee.mjs references
-          for f in pdn.wasm pdn_r.wasm worker.mjs; do
-            curl -sfL "$BASE/$f" -o "app/src/main/assets/paradee/$f" || true
-            curl -sfL "$BASE/engine/$f" -o "app/src/main/assets/paradee/engine/$f" || true
-          done
+          
+          # 2. Parse paradee.mjs for every relative asset (.wasm, .plx2, .pdn, .mjs, .json) and download them all
+          python3 - << 'EOF'
+          import re, os, urllib.request
+
+          base_url = "https://mesmer.tools"
+          out_dir = "app/src/main/assets/paradee"
+          code = open(os.path.join(out_dir, "paradee.mjs"), "r", encoding="utf-8").read()
+
+          # Find all quoted relative file paths inside paradee.mjs
+          matches = set(re.findall(r'["\']([a-zA-Z0-9_./-]+\.(?:wasm|plx2|pdn|mjs|json))["\']', code))
+          # Ensure v3 and v4 models + lexicon are always included
+          matches.update(["us.plx2", "models/v3.pdn", "models/v4.pdn", "v3.pdn", "v4.pdn"])
+
+          for rel in sorted(matches):
+              clean = rel.lstrip("./")
+              url = base_url + clean
+              dest = os.path.join(out_dir, clean)
+              os.makedirs(os.path.dirname(dest), exist_ok=True)
+              try:
+                  urllib.request.urlretrieve(url, dest)
+                  print(f"Downloaded: {clean} ({os.path.getsize(dest)} bytes)")
+              except Exception as e:
+                  print(f"Skipped {clean}: {e}")
+          EOF
+
           find app/src/main/assets/paradee -type f -empty -delete
           ls -lhR app/src/main/assets/paradee
+
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
