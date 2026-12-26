@@ -29,7 +29,13 @@ jobs:
           }
 
           downloaded = set()
-          queue = ["paradee.mjs", "models/v3.pdn", "models/v4.pdn", "frontend/us.plx2"]
+          queue = [
+              "paradee.mjs",
+              "models/v3.pdn",
+              "models/v4.pdn",
+              "frontend/us.plx2",
+              "frontend/misaki.js"
+          ]
 
           def fetch(rel_path):
               rel_path = posixpath.normpath(rel_path).lstrip("./")
@@ -45,10 +51,10 @@ jobs:
                       data = resp.read()
                       f.write(data)
                   print(f"Downloaded: {rel_path} ({len(data)} bytes)")
-                  if rel_path.endswith(".mjs"):
+                  if rel_path.endswith((".mjs", ".js")):
                       text = data.decode("utf-8", errors="ignore")
                       parent = posixpath.dirname(rel_path)
-                      found = re.findall(r'["\']([a-zA-Z0-9_./-]+\.(?:wasm|plx2|pdn|mjs|json))["\']', text)
+                      found = re.findall(r'["\']([a-zA-Z0-9_./-]+\.(?:wasm|plx2|pdn|mjs|js|json))["\']', text)
                       for f_ref in found:
                           resolved = posixpath.normpath(posixpath.join(parent, f_ref))
                           queue.append(resolved)
