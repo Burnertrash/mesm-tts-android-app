@@ -3,8 +3,7 @@
 <head><meta charset="utf-8"></head>
 <body>
 <script type="module">
-  import { loadParadee } from "/assets/paradee/paradee.mjs";
-
+  let loadParadee = null;
   let tts = null;
   let currentModel = null;
   let currentJobId = 0;
@@ -33,7 +32,6 @@
       .replace(/\s+/g, " ")
       .trim();
 
-    // Common abbreviations
     const abbr = {
       "Mr.": "Mister", "Mrs.": "Missus", "Ms.": "Miss", "Dr.": "Doctor",
       "Prof.": "Professor", "St.": "Saint", "vs.": "versus", "etc.": "etcetera",
@@ -43,7 +41,6 @@
       t = t.replace(new RegExp("\\b" + k.replace(".", "\\."), "g"), v);
     }
 
-    // Currency: $12.50 -> twelve dollars and fifty cents
     t = t.replace(/\$(\d+)(?:\.(\d{1,2}))?/g, (_, d, c) => {
       let out = numToWords(parseInt(d, 10)) + (d === "1" ? " dollar" : " dollars");
       if (c && parseInt(c, 10) > 0) {
@@ -53,19 +50,15 @@
       return out;
     });
 
-    // Percentages & symbols
     t = t.replace(/(\d+(?:\.\d+)?)%/g, "$1 percent");
     t = t.replace(/&/g, " and ").replace(/@/g, " at ").replace(/\+/g, " plus ");
 
-    // Decimals: 3.14 -> three point one four
     t = t.replace(/\b(\d+)\.(\d+)\b/g, (_, a, b) => {
       const frac = b.split("").map(d => d === "0" ? "zero" : ONES[+d]).join(" ");
       return numToWords(parseInt(a, 10)) + " point " + frac;
     });
 
-    // Standalone integers (1 to 999,999,999)
     t = t.replace(/\b\d{1,9}\b/g, (m) => numToWords(parseInt(m, 10)));
-
     return t.replace(/\s+/g, " ").trim();
   }
 
@@ -75,10 +68,9 @@
     return parts.map(s => s.trim()).filter(s => s.length > 0);
   }
 
-  // --- 3. PITCH & SPEED RESAMPLER ---
+  // --- 3. PITCH RESAMPLER ---
   function applyPitchShift(samples, pitch) {
     if (Math.abs(pitch - 1.0) < 0.02) return samples;
-    // Resample to alter pitch cleanly
     const newLen = Math.floor(samples.length / pitch);
     const out = new Float32Array(newLen);
     for (let i = 0; i < newLen; i++) {
@@ -110,18 +102,23 @@
   // --- 4. ENGINE INIT & PREWARM ---
   window.initEngine = async (modelName) => {
     try {
+      if (!loadParadee) {
+        AndroidBridge.onLog("Importing paradee.mjs...");
+        const mod = await import("/assets/paradee/paradee.mjs");
+        loadParadee = mod.loadParadee;
+      }
       if (tts && currentModel === modelName) return;
+
       const t0 = performance.now();
       AndroidBridge.onLog("Loading offline model: " + modelName + "...");
       currentModel = modelName;
       tts = await loadParadee({ model: modelName });
-      // Warm-up dummy pass so WASM JIT caches hot paths
       await tts.synth("Hi.");
       const loadMs = Math.round(performance.now() - t0);
       AndroidBridge.onReady(tts.sampleRate || 24000, loadMs);
       AndroidBridge.onLog("Prewarmed " + modelName + " in " + loadMs + " ms");
     } catch (e) {
-      AndroidBridge.onError("Init error: " + e.toString());
+      AndroidBridge.onError("Init error: " + (e?.stack || e.toString()));
     }
   };
 
@@ -142,7 +139,6 @@
       const sentences = splitSentences(normalized);
       const sampleRate = tts.sampleRate || 24000;
 
-      // Compensate speed when pitch shifts playback length so speed stays accurate
       const effectiveSpeed = Math.max(0.5, Math.min(2.5, speed / pitch));
       if ("speed" in tts) tts.speed = effectiveSpeed;
 
@@ -190,10 +186,14 @@
       }
     } catch (e) {
       if (jobId === currentJobId) {
-        AndroidBridge.onError("Synth error: " + e.toString());
+        AndroidBridge.onError("Synth error: " + (e?.stack || e.toString()));
       }
     }
   };
+
+  window.addEventListener("error", (ev) => {
+    AndroidBridge.onError("Window error: " + ev.message);
+  });
 
   AndroidBridge.onPageLoaded();
 </script>
