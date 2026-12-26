@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<script type="module">
+  import { loadParadee } from "https://mesmer.tools";
+
+  let tts = null;
+  let currentModel = null;
+
+  window.initEngine = async (modelName) => {
+    if (tts && currentModel === modelName) return;
+    currentModel = modelName;
+    tts = await loadParadee({ model: modelName });
+    AndroidBridge.onReady(tts.sampleRate);
+  };
+
+  window.synthesize = async (text, speed, modelName) => {
+    try {
+      if (!tts || currentModel !== modelName) {
+        await window.initEngine(modelName);
+      }
+      for await (const chunk of tts.stream(text, { speed: speed })) {
+        // Convert Float32 (-1.0 to 1.0) to 16-bit PCM Base64
+        const pcm16 = new Int16Array(chunk.length);
+        for (let i = 0; i < chunk.length; i++) {
+          let s = Math.max(-1, Math.min(1, chunk[i]));
+          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        const bytes = new Uint8Array(pcm16.buffer);
+        let binary = '';
+        for (let i = 0; i < bytes.byteLength; i++) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        AndroidBridge.onAudioChunk(btoa(binary));
+      }
+      AndroidBridge.onDone();
+    } catch (e) {
+      AndroidBridge.onError(e.toString());
+    }
+  };
+</script>
+</body>
+</html>
