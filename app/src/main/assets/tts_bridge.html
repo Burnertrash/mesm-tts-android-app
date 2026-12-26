@@ -3,16 +3,22 @@
 <head><meta charset="utf-8"></head>
 <body>
 <script type="module">
-  import { loadParadee } from "https://mesmer.tools";
+  import { loadParadee } from "https://mesmer.tools/paradee/v3/paradee.mjs";
 
   let tts = null;
   let currentModel = null;
 
   window.initEngine = async (modelName) => {
-    if (tts && currentModel === modelName) return;
-    currentModel = modelName;
-    tts = await loadParadee({ model: modelName });
-    AndroidBridge.onReady(tts.sampleRate);
+    try {
+      if (tts && currentModel === modelName) return;
+      AndroidBridge.onLog("Downloading/loading model: " + modelName + "...");
+      currentModel = modelName;
+      tts = await loadParadee({ model: modelName });
+      AndroidBridge.onReady(tts.sampleRate || 24000);
+      AndroidBridge.onLog("Ready! Sample rate: " + (tts.sampleRate || 24000));
+    } catch (e) {
+      AndroidBridge.onError("Init failed: " + e.toString());
+    }
   };
 
   window.synthesize = async (text, speed, modelName) => {
@@ -20,25 +26,44 @@
       if (!tts || currentModel !== modelName) {
         await window.initEngine(modelName);
       }
-      for await (const chunk of tts.stream(text, { speed: speed })) {
-        // Convert Float32 (-1.0 to 1.0) to 16-bit PCM Base64
-        const pcm16 = new Int16Array(chunk.length);
-        for (let i = 0; i < chunk.length; i++) {
-          let s = Math.max(-1, Math.min(1, chunk[i]));
-          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+      if (!tts) return;
+
+      AndroidBridge.onLog("Synthesizing: " + text.slice(0, 30) + "...");
+      
+      // Use tts.stream if available, otherwise fallback to tts.synth
+      if (typeof tts.stream === "function") {
+        for await (const chunk of tts.stream(text)) {
+          sendChunk(chunk);
         }
-        const bytes = new Uint8Array(pcm16.buffer);
-        let binary = '';
-        for (let i = 0; i < bytes.byteLength; i++) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        AndroidBridge.onAudioChunk(btoa(binary));
+      } else {
+        const audio = await tts.synth(text);
+        sendChunk(audio);
       }
+      
       AndroidBridge.onDone();
+      AndroidBridge.onLog("Finished speaking.");
     } catch (e) {
-      AndroidBridge.onError(e.toString());
+      AndroidBridge.onError("Synth failed: " + e.toString());
     }
   };
+
+  function sendChunk(float32Audio) {
+    const pcm16 = new Int16Array(float32Audio.length);
+    for (let i = 0; i < float32Audio.length; i++) {
+      let s = Math.max(-1, Math.min(1, float32Audio[i]));
+      pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    const bytes = new Uint8Array(pcm16.buffer);
+    let binary = '';
+    const chunkSize = 8192;
+    for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    AndroidBridge.onAudioChunk(btoa(binary));
+  }
+
+  // Signal Kotlin that the HTML module finished parsing
+  AndroidBridge.onPageLoaded();
 </script>
 </body>
 </html>
