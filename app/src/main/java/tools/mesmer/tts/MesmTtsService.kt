@@ -61,24 +61,28 @@ class MesmTtsService : TextToSpeechService() {
                 }
 
                 webViewClient = object : WebViewClient() {
-                         override fun shouldInterceptRequest(
+                    override fun shouldInterceptRequest(
                         view: WebView,
                         request: WebResourceRequest
                     ): WebResourceResponse? {
-                        val resp = assetLoader.shouldInterceptRequest(request.url)
+                        val url = request.url
+                        val resp = assetLoader.shouldInterceptRequest(url)
                         if (resp == null) {
-                            val missing = request.url.path ?: request.url.toString()
-                            if (missing.contains("/assets/")) {
-                                lastStatus = "Missing asset: $missing"
-                            }
+                            lastStatus = "Blocked/Missing URL: $url"
                             return null
                         }
-                        val path = request.url.path ?: ""
-                        when {
-                            path.endsWith(".mjs") || path.endsWith(".js") -> resp.mimeType = "text/javascript"
-                            path.endsWith(".wasm") -> resp.mimeType = "application/wasm"
-                            path.endsWith(".json") -> resp.mimeType = "application/json"
+                        val path = url.path ?: ""
+                        val mime = when {
+                            path.endsWith(".mjs") || path.endsWith(".js") -> "text/javascript"
+                            path.endsWith(".wasm") -> "application/wasm"
+                            path.endsWith(".json") -> "application/json"
+                            else -> resp.mimeType ?: "application/octet-stream"
                         }
+                        resp.mimeType = mime
+                        resp.responseHeaders = (resp.responseHeaders ?: emptyMap()) + mapOf(
+                            "Access-Control-Allow-Origin" to "*",
+                            "Content-Type" to mime
+                        )
                         return resp
                     }
 
