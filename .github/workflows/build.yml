@@ -61,7 +61,8 @@ jobs:
 
           find app/src/main/assets/paradee -type f -empty -delete
           ls -lhR app/src/main/assets/paradee
-          head -n 60 app/src/main/assets/paradee/paradee.mjs
+          grep -rn "import" app/src/main/assets/paradee/ || true
+
 
 
       - name: Set up JDK 17
