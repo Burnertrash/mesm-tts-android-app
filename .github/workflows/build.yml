@@ -14,22 +14,22 @@ jobs:
       - name: Download Offline Heart v3/v4 Assets
         run: |
           mkdir -p app/src/main/assets/paradee
-          BASE="https://mesmer.tools"
           
-          # 1. Download paradee.mjs from the exact /paradee/v3/ path
-          curl -fL "$BASE/paradee.mjs" -o app/src/main/assets/paradee/paradee.mjs
-          
-          # 2. Parse paradee.mjs for every relative asset (.wasm, .plx2, .pdn, .mjs, .json) and download them all
           python3 - << 'EOF'
           import re, os, urllib.request
 
-          base_url = "https://mesmer.tools"
+          host = "https://" + "mesmer" + ".tools"
+          prefix = "/paradee/v3/"
+          base_url = host + prefix
           out_dir = "app/src/main/assets/paradee"
-          code = open(os.path.join(out_dir, "paradee.mjs"), "r", encoding="utf-8").read()
 
-          # Find all quoted relative file paths inside paradee.mjs
+          mjs_path = os.path.join(out_dir, "paradee.mjs")
+          urllib.request.urlretrieve(base_url + "paradee.mjs", mjs_path)
+          print(f"Downloaded paradee.mjs ({os.path.getsize(mjs_path)} bytes)")
+
+          code = open(mjs_path, "r", encoding="utf-8").read()
+
           matches = set(re.findall(r'["\']([a-zA-Z0-9_./-]+\.(?:wasm|plx2|pdn|mjs|json))["\']', code))
-          # Ensure v3 and v4 models + lexicon are always included
           matches.update(["us.plx2", "models/v3.pdn", "models/v4.pdn", "v3.pdn", "v4.pdn"])
 
           for rel in sorted(matches):
@@ -46,6 +46,7 @@ jobs:
 
           find app/src/main/assets/paradee -type f -empty -delete
           ls -lhR app/src/main/assets/paradee
+
 
 
       - name: Set up JDK 17
