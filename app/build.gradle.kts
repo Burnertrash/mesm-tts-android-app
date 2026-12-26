@@ -22,6 +22,10 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    androidResources {
+        noCompress += listOf("wasm", "pdn", "plx2", "mjs", "json")
+    }
+
 }
 
 dependencies {
