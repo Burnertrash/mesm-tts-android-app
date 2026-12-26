@@ -61,11 +61,18 @@ class MesmTtsService : TextToSpeechService() {
                 }
 
                 webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
+                         override fun shouldInterceptRequest(
                         view: WebView,
                         request: WebResourceRequest
                     ): WebResourceResponse? {
-                        val resp = assetLoader.shouldInterceptRequest(request.url) ?: return null
+                        val resp = assetLoader.shouldInterceptRequest(request.url)
+                        if (resp == null) {
+                            val missing = request.url.path ?: request.url.toString()
+                            if (missing.contains("/assets/")) {
+                                lastStatus = "Missing asset: $missing"
+                            }
+                            return null
+                        }
                         val path = request.url.path ?: ""
                         when {
                             path.endsWith(".mjs") || path.endsWith(".js") -> resp.mimeType = "text/javascript"
