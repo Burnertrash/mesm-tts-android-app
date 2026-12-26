@@ -8,7 +8,9 @@ import android.speech.tts.SynthesisRequest
 import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
 import android.util.Base64
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -28,13 +30,14 @@ class MesmTtsService : TextToSpeechService() {
     private var sampleRate = 24000
 
     companion object {
-        @Volatile var lastStatus: String = "Idle"
+        @Volatile var lastStatus: String = "Service waiting for first request..."
         @Volatile var lastBenchmark: String = "No benchmark run yet"
         @Volatile var isAppForeground: Boolean = false
     }
 
     override fun onCreate() {
         super.onCreate()
+        lastStatus = "Starting offline WebView..."
         val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
         val defaultModel = prefs.getString("model", "v3") ?: "v3"
         val prewarm = prefs.getBoolean("prewarm", true)
@@ -47,17 +50,34 @@ class MesmTtsService : TextToSpeechService() {
             webView = WebView(applicationContext).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                        if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            lastStatus = "JS Error: ${cm.message()} (line ${cm.lineNumber()})"
+                        }
+                        return true
+                    }
+                }
+
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
                         view: WebView,
                         request: WebResourceRequest
                     ): WebResourceResponse? {
-                        return assetLoader.shouldInterceptRequest(request.url)
+                        val resp = assetLoader.shouldInterceptRequest(request.url) ?: return null
+                        val path = request.url.path ?: ""
+                        when {
+                            path.endsWith(".mjs") || path.endsWith(".js") -> resp.mimeType = "text/javascript"
+                            path.endsWith(".wasm") -> resp.mimeType = "application/wasm"
+                            path.endsWith(".json") -> resp.mimeType = "application/json"
+                        }
+                        return resp
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         if (prewarm) {
-                            evaluateJavascript("window.initEngine('$defaultModel')", null)
+                            evaluateJavascript("if (window.initEngine) window.initEngine('$defaultModel')", null)
                         }
                     }
                 }
@@ -88,7 +108,7 @@ class MesmTtsService : TextToSpeechService() {
 
     override fun onStop() {
         mainHandler.post {
-            webView?.evaluateJavascript("window.cancelSynthesis()", null)
+            webView?.evaluateJavascript("if (window.cancelSynthesis) window.cancelSynthesis()", null)
         }
         activeCallback = null
         synthesisLatch?.countDown()
@@ -103,7 +123,8 @@ class MesmTtsService : TextToSpeechService() {
             return
         }
 
-        if (!pageLoadedLatch.await(10, TimeUnit.SECONDS)) {
+        if (!pageLoadedLatch.await(15, TimeUnit.SECONDS)) {
+            lastStatus = "Timeout: tts_bridge.html did not finish loading"
             callback.error()
             return
         }
@@ -136,6 +157,7 @@ class MesmTtsService : TextToSpeechService() {
     inner class BridgeInterface {
         @JavascriptInterface
         fun onPageLoaded() {
+            lastStatus = "Bridge loaded, initializing model..."
             pageLoadedLatch.countDown()
         }
 
@@ -170,6 +192,7 @@ class MesmTtsService : TextToSpeechService() {
 
         @JavascriptInterface
         fun onDone() {
+            lastStatus = "Done"
             activeCallback?.done()
             synthesisLatch?.countDown()
         }
