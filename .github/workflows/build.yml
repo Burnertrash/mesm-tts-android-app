@@ -16,11 +16,10 @@ jobs:
           mkdir -p app/src/main/assets/paradee
           
           python3 - << 'EOF'
-          import re, os, urllib.request
+          import re, os, posixpath, urllib.request
 
           host = "https://" + "mesmer" + ".tools"
-          prefix = "/paradee/v3/"
-          base_url = host + prefix
+          base_url = host + "/paradee/v3/"
           out_dir = "app/src/main/assets/paradee"
 
           headers = {
@@ -29,34 +28,40 @@ jobs:
               "Accept": "*/*"
           }
 
-          def fetch(url, dest):
-              req = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(req) as resp, open(dest, "wb") as f:
-                  f.write(resp.read())
+          downloaded = set()
+          queue = ["paradee.mjs", "models/v3.pdn", "models/v4.pdn", "frontend/us.plx2"]
 
-          mjs_path = os.path.join(out_dir, "paradee.mjs")
-          fetch(base_url + "paradee.mjs", mjs_path)
-          print(f"Downloaded paradee.mjs ({os.path.getsize(mjs_path)} bytes)")
-
-          code = open(mjs_path, "r", encoding="utf-8").read()
-
-          matches = set(re.findall(r'["\']([a-zA-Z0-9_./-]+\.(?:wasm|plx2|pdn|mjs|json))["\']', code))
-          matches.update(["us.plx2", "models/v3.pdn", "models/v4.pdn", "v3.pdn", "v4.pdn"])
-
-          for rel in sorted(matches):
-              clean = rel.lstrip("./")
-              url = base_url + clean
-              dest = os.path.join(out_dir, clean)
+          def fetch(rel_path):
+              rel_path = posixpath.normpath(rel_path).lstrip("./")
+              if rel_path in downloaded or rel_path.startswith(".."):
+                  return
+              downloaded.add(rel_path)
+              url = base_url + rel_path
+              dest = os.path.join(out_dir, rel_path)
               os.makedirs(os.path.dirname(dest), exist_ok=True)
               try:
-                  fetch(url, dest)
-                  print(f"Downloaded: {clean} ({os.path.getsize(dest)} bytes)")
+                  req = urllib.request.Request(url, headers=headers)
+                  with urllib.request.urlopen(req) as resp, open(dest, "wb") as f:
+                      data = resp.read()
+                      f.write(data)
+                  print(f"Downloaded: {rel_path} ({len(data)} bytes)")
+                  if rel_path.endswith(".mjs"):
+                      text = data.decode("utf-8", errors="ignore")
+                      parent = posixpath.dirname(rel_path)
+                      found = re.findall(r'["\']([a-zA-Z0-9_./-]+\.(?:wasm|plx2|pdn|mjs|json))["\']', text)
+                      for f_ref in found:
+                          resolved = posixpath.normpath(posixpath.join(parent, f_ref))
+                          queue.append(resolved)
               except Exception as e:
-                  print(f"Skipped {clean}: {e}")
+                  print(f"Skipped {rel_path}: {e}")
+
+          while queue:
+              fetch(queue.pop(0))
           EOF
 
           find app/src/main/assets/paradee -type f -empty -delete
           ls -lhR app/src/main/assets/paradee
+
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
