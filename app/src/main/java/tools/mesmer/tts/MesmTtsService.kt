@@ -8,7 +8,10 @@ import android.speech.tts.SynthesisRequest
 import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
 import android.util.Base64
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import org.json.JSONObject
@@ -21,16 +24,37 @@ class MesmTtsService : TextToSpeechService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeCallback: SynthesisCallback? = null
     private var synthesisLatch: CountDownLatch? = null
+    private val pageLoadedLatch = CountDownLatch(1)
     private var sampleRate = 24000
+
+    companion object {
+        var lastStatus: String = "Service not started yet"
+    }
 
     override fun onCreate() {
         super.onCreate()
+        lastStatus = "Starting WebView..."
         mainHandler.post {
             webView = WebView(applicationContext).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                addJavascriptInterface(BridgeInterface(), "AndroidBridge")
+                settings.allowFileAccess = true
+                @Suppress("DEPRECATION")
+                settings.allowUniversalAccessFromFileURLs = true
+                settings.mediaPlaybackRequiresUserGesture = false
+
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                        val msg = "JS [${cm.messageLevel()}]: ${cm.message()}"
+                        Log.d("MesmTTS", msg)
+                        if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            lastStatus = msg
+                        }
+                        return true
+                    }
+                }
                 webViewClient = WebViewClient()
+                addJavascriptInterface(BridgeInterface(), "AndroidBridge")
                 loadUrl("file:///android_asset/tts_bridge.html")
             }
         }
@@ -68,6 +92,13 @@ class MesmTtsService : TextToSpeechService() {
             return
         }
 
+        // Wait up to 15 seconds for tts_bridge.html & paradee.mjs to load on first boot
+        if (!pageLoadedLatch.await(15, TimeUnit.SECONDS)) {
+            lastStatus = "Timeout waiting for tts_bridge.html to load"
+            callback.error()
+            return
+        }
+
         val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
         val model = prefs.getString("model", "v3") ?: "v3"
         val speed = (request.speechRate / 100.0f).coerceIn(0.5f, 2.5f)
@@ -87,8 +118,20 @@ class MesmTtsService : TextToSpeechService() {
 
     inner class BridgeInterface {
         @JavascriptInterface
+        fun onPageLoaded() {
+            lastStatus = "Bridge HTML loaded, ready to synthesize"
+            pageLoadedLatch.countDown()
+        }
+
+        @JavascriptInterface
         fun onReady(rate: Int) {
             sampleRate = rate
+        }
+
+        @JavascriptInterface
+        fun onLog(msg: String) {
+            lastStatus = msg
+            Log.d("MesmTTS", msg)
         }
 
         @JavascriptInterface
@@ -112,6 +155,8 @@ class MesmTtsService : TextToSpeechService() {
 
         @JavascriptInterface
         fun onError(err: String) {
+            lastStatus = "ERROR: $err"
+            Log.e("MesmTTS", err)
             activeCallback?.error()
             synthesisLatch?.countDown()
         }
