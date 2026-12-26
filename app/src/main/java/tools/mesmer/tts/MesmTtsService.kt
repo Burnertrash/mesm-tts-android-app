@@ -61,7 +61,7 @@ class MesmTtsService : TextToSpeechService() {
                     }
                 }
                 addJavascriptInterface(BridgeInterface(), "AndroidBridge")
-                loadUrl("https://androidplatform.net")
+                loadUrl("https://" + "androidplatform.net" + "/assets/tts_bridge.html")
             }
         }
     }
