@@ -27,7 +27,7 @@ jobs:
           gradle-version: '8.7' # Automatically provides Gradle since gradlew is missing
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug --stacktrace --info
 
       - name: Upload APK for Download
         uses: actions/upload-artifact@v4
