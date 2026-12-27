@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.widget.Button
 import android.widget.EditText
@@ -164,6 +163,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
         layout.addView(benchSwitch)
+
+        // --- Reset to Defaults Button ---
+        val btnReset = Button(this).apply {
+            text = "Reset to Defaults"
+            setOnClickListener {
+                rbV3.isChecked = true
+                rbBig.isChecked = true
+                speedSeek.progress = 50   // 0.5f + 0.50f = 1.00x
+                pitchSeek.progress = 40   // 0.6f + 0.40f = 1.00x
+                prewarmSwitch.isChecked = true
+                benchSwitch.isChecked = true
+                prefs.edit()
+                    .putString("model", "v3")
+                    .putString("core_mode", "big")
+                    .putFloat("speed_scale", 1.0f)
+                    .putFloat("pitch_scale", 1.0f)
+                    .putBoolean("prewarm", true)
+                    .putBoolean("bench_enabled", true)
+                    .apply()
+            }
+        }
+        layout.addView(btnReset)
 
         // --- Sample Input & Test Buttons ---
         val sampleText = "Dr. Smith paid \$42.50 for 3 items. That is 100% offline speech synthesis!"
