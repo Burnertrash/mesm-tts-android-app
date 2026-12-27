@@ -20,6 +20,7 @@ import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 class MesmTtsService : TextToSpeechService() {
@@ -28,11 +29,14 @@ class MesmTtsService : TextToSpeechService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var activeCallback: SynthesisCallback? = null
     @Volatile private var synthesisLatch: CountDownLatch? = null
+    @Volatile private var audioQueue: LinkedBlockingQueue<ByteArray>? = null
+    @Volatile private var stopRequested: Boolean = false
     private val pageLoadedLatch = CountDownLatch(1)
     private var sampleRate = 24000
     private var appliedCoreMode: String = ""
 
     companion object {
+        private val END_OF_STREAM = ByteArray(0)
         @Volatile var lastStatus: String = "Service waiting for first request..."
         @Volatile var lastBenchmark: String = "No benchmark run yet"
         @Volatile var isAppForeground: Boolean = false
@@ -136,13 +140,15 @@ class MesmTtsService : TextToSpeechService() {
     }
 
     override fun onStop() {
+        stopRequested = true
         mainHandler.post {
             webView?.evaluateJavascript("if (window.cancelSynthesis) window.cancelSynthesis()", null)
         }
+        audioQueue?.clear()
+        audioQueue?.offer(END_OF_STREAM)
         activeCallback = null
         synthesisLatch?.countDown()
     }
-
     override fun onSynthesizeText(request: SynthesisRequest?, callback: SynthesisCallback?) {
         if (request == null || callback == null) return
         val text = request.charSequenceText?.toString()?.trim() ?: ""
@@ -168,6 +174,9 @@ class MesmTtsService : TextToSpeechService() {
         val finalSpeed = ((request.speechRate / 100.0f) * speedScale).coerceIn(0.5f, 2.5f)
         val finalPitch = ((request.pitch / 100.0f) * pitchScale).coerceIn(0.6f, 1.6f)
 
+        stopRequested = false
+        val queue = LinkedBlockingQueue<ByteArray>()
+        audioQueue = queue
         activeCallback = callback
         callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
         synthesisLatch = CountDownLatch(1)
@@ -181,8 +190,23 @@ class MesmTtsService : TextToSpeechService() {
             )
         }
 
-        synthesisLatch?.await(90, TimeUnit.SECONDS)
+        while (!stopRequested) {
+            val chunk = queue.poll(90, TimeUnit.SECONDS) ?: break
+            if (chunk === END_OF_STREAM) break
+            var offset = 0
+            val maxBytes = callback.maxBufferSize.coerceAtLeast(4096)
+            while (offset < chunk.size && !stopRequested) {
+                val count = minOf(maxBytes, chunk.size - offset)
+                callback.audioAvailable(chunk, offset, count)
+                offset += count
+            }
+        }
+
+        if (!stopRequested) {
+            callback.done()
+        }
         activeCallback = null
+        audioQueue = null
     }
 
     inner class BridgeInterface {
@@ -205,33 +229,29 @@ class MesmTtsService : TextToSpeechService() {
 
         @JavascriptInterface
         fun onAudioChunk(base64Pcm: String) {
-            val cb = activeCallback ?: return
+            if (stopRequested) return
             val bytes = Base64.decode(base64Pcm, Base64.DEFAULT)
-            var offset = 0
-            val maxBytes = cb.maxBufferSize
-            while (offset < bytes.size && activeCallback != null) {
-                val count = minOf(maxBytes, bytes.size - offset)
-                cb.audioAvailable(bytes, offset, count)
-                offset += count
-            }
+            audioQueue?.offer(bytes)
         }
 
         @JavascriptInterface
-        fun onBenchmark(realtimeX: String, firstAudioMs: Int, totalMs: Int, audioSec: String) {
-            val totalSec = String.format(Locale.US, "%.2f", totalMs / 1000.0)
-            lastBenchmark = "Speed: ${realtimeX}x realtime | First sound: ${firstAudioMs}ms | Total gen: ${totalSec}s (${totalMs}ms) | Audio: ${audioSec}s"
+        fun onBenchmark(realtimeX: String, firstAudioMs: Int, workMs: Int, audioSec: String) {
+            val workSec = String.format(Locale.US, "%.2f", workMs / 1000.0)
+            lastBenchmark = "Speed: ${realtimeX}x realtime | First sound: ${firstAudioMs}ms | Work time: ${workSec}s (${workMs}ms) | Audio: ${audioSec}s"
         }
 
         @JavascriptInterface
         fun onDone() {
-            lastStatus = "Done"
-            activeCallback?.done()
+            lastStatus = "Generated (playing audio...)"
+            audioQueue?.offer(END_OF_STREAM)
             synthesisLatch?.countDown()
         }
 
         @JavascriptInterface
         fun onError(err: String) {
             lastStatus = "Error: $err"
+            stopRequested = true
+            audioQueue?.offer(END_OF_STREAM)
             activeCallback?.error()
             synthesisLatch?.countDown()
         }
