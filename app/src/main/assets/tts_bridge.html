@@ -179,19 +179,20 @@
 
       if (jobId === currentJobId) {
         if (measureBench && totalComputeMs > 0) {
-          const totalWallMs = Math.max(1, Math.round(performance.now() - tStart));
+          const pureWorkMs = Math.max(1, Math.round(totalComputeMs));
           const audioSec = totalSamples / sampleRate;
           const computeSec = totalComputeMs / 1000.0;
           const realtimeX = (audioSec / computeSec).toFixed(1);
           AndroidBridge.onBenchmark(
             realtimeX,
             firstAudioMs,
-            totalWallMs,
+            pureWorkMs,
             audioSec.toFixed(2)
           );
         }
         AndroidBridge.onDone();
       }
+
     } catch (e) {
       if (jobId === currentJobId) {
         AndroidBridge.onError("Synth error: " + (e?.stack || e.toString()));
