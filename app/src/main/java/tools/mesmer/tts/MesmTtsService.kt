@@ -1,6 +1,7 @@
 package tools.mesmer.tts
 
 import android.media.AudioFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.SynthesisCallback
@@ -17,6 +18,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -28,11 +30,25 @@ class MesmTtsService : TextToSpeechService() {
     @Volatile private var synthesisLatch: CountDownLatch? = null
     private val pageLoadedLatch = CountDownLatch(1)
     private var sampleRate = 24000
+    private var appliedCoreMode: String = ""
 
     companion object {
         @Volatile var lastStatus: String = "Service waiting for first request..."
         @Volatile var lastBenchmark: String = "No benchmark run yet"
         @Volatile var isAppForeground: Boolean = false
+    }
+
+    private fun applyCoreMode(mode: String) {
+        if (mode == appliedCoreMode) return
+        appliedCoreMode = mode
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val policy = if (mode == "little") {
+                WebView.RENDERER_PRIORITY_WAIVED
+            } else {
+                WebView.RENDERER_PRIORITY_IMPORTANT
+            }
+            webView?.setRendererPriorityPolicy(policy, false)
+        }
     }
 
     override fun onCreate() {
@@ -41,6 +57,7 @@ class MesmTtsService : TextToSpeechService() {
         val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
         val defaultModel = prefs.getString("model", "v3") ?: "v3"
         val prewarm = prefs.getBoolean("prewarm", true)
+        val coreMode = prefs.getString("core_mode", "big") ?: "big"
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -95,6 +112,7 @@ class MesmTtsService : TextToSpeechService() {
                 addJavascriptInterface(BridgeInterface(), "AndroidBridge")
                 loadUrl("https://" + "appassets.androidplatform.net" + "/assets/tts_bridge.html")
             }
+            applyCoreMode(coreMode)
         }
     }
 
@@ -142,6 +160,7 @@ class MesmTtsService : TextToSpeechService() {
 
         val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
         val model = prefs.getString("model", "v3") ?: "v3"
+        val coreMode = prefs.getString("core_mode", "big") ?: "big"
         val speedScale = prefs.getFloat("speed_scale", 1.0f)
         val pitchScale = prefs.getFloat("pitch_scale", 1.0f)
         val benchEnabled = prefs.getBoolean("bench_enabled", true) && isAppForeground
@@ -155,6 +174,7 @@ class MesmTtsService : TextToSpeechService() {
 
         val escapedText = JSONObject.quote(text)
         mainHandler.post {
+            applyCoreMode(coreMode)
             webView?.evaluateJavascript(
                 "window.synthesize($escapedText, $finalSpeed, $finalPitch, '$model', $benchEnabled)",
                 null
@@ -197,8 +217,9 @@ class MesmTtsService : TextToSpeechService() {
         }
 
         @JavascriptInterface
-        fun onBenchmark(realtimeX: String, firstAudioMs: Int, audioSec: String) {
-            lastBenchmark = "Speed: ${realtimeX}x realtime | First sound: ${firstAudioMs}ms | Audio: ${audioSec}s"
+        fun onBenchmark(realtimeX: String, firstAudioMs: Int, totalMs: Int, audioSec: String) {
+            val totalSec = String.format(Locale.US, "%.2f", totalMs / 1000.0)
+            lastBenchmark = "Speed: ${realtimeX}x realtime | First sound: ${firstAudioMs}ms | Total gen: ${totalSec}s (${totalMs}ms) | Audio: ${audioSec}s"
         }
 
         @JavascriptInterface
