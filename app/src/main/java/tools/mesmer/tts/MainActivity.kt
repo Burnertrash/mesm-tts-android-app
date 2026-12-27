@@ -4,72 +4,118 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
-import android.widget.*
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
-    private var previewTts: TextToSpeech? = null
-    private lateinit var statusText: TextView
-    private lateinit var benchText: TextView
-    private val handler = Handler(Looper.getMainLooper())
+    private var tts: TextToSpeech? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private lateinit var statusView: TextView
+    private lateinit var benchmarkView: TextView
 
-    private val uiUpdater = object : Runnable {
+    private val statusPoller = object : Runnable {
         override fun run() {
-            statusText.text = "Status: ${MesmTtsService.lastStatus}"
-            benchText.text = MesmTtsService.lastBenchmark
-            handler.postDelayed(this, 300)
+            statusView.text = "Status: ${MesmTtsService.lastStatus}"
+            benchmarkView.text = MesmTtsService.lastBenchmark
+            uiHandler.postDelayed(this, 250)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
 
-        val scroll = ScrollView(this)
+        val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+
+        val root = ScrollView(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 40, 48, 48)
+            setPadding(pad, pad, pad, pad)
         }
+        root.addView(layout)
 
-        // 1. Model Selector
+        val title = TextView(this).apply {
+            text = "Mesm Offline TTS (Heart v3 / v4)"
+            textSize = 20f
+        }
+        layout.addView(title)
+
+        statusView = TextView(this).apply {
+            text = "Status: ${MesmTtsService.lastStatus}"
+            setPadding(0, pad / 2, 0, pad / 4)
+        }
+        layout.addView(statusView)
+
+        benchmarkView = TextView(this).apply {
+            text = MesmTtsService.lastBenchmark
+            setPadding(0, 0, 0, pad)
+        }
+        layout.addView(benchmarkView)
+
+        // --- Model Selector ---
+        layout.addView(TextView(this).apply { text = "Voice Model:" })
+        val modelGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val rbV3 = RadioButton(this).apply { text = "Heart v3 (909 KB)"; id = 1001 }
+        val rbV4 = RadioButton(this).apply { text = "Heart v4 (565 KB)"; id = 1002 }
+        modelGroup.addView(rbV3)
+        modelGroup.addView(rbV4)
+        if ((prefs.getString("model", "v3") ?: "v3") == "v4") rbV4.isChecked = true else rbV3.isChecked = true
+        modelGroup.setOnCheckedChangeListener { _, checkedId ->
+            val m = if (checkedId == 1002) "v4" else "v3"
+            prefs.edit().putString("model", m).apply()
+        }
+        layout.addView(modelGroup)
+
+        // --- CPU Core Scheduling Selector ---
         layout.addView(TextView(this).apply {
-            text = "Voice Model (100% Offline)"
-            textSize = 17f
-            setPadding(0, 0, 0, 8)
+            text = "\nCPU Core Priority (1 Relaxed SIMD Thread):"
         })
-
-        val radioGroup = RadioGroup(this).apply {
-            addView(RadioButton(this@MainActivity).apply {
-                text = "Heart v3 (Balanced, ~1,000x desktop speed)"
-                id = 1
-            })
-            addView(RadioButton(this@MainActivity).apply {
-                text = "Heart v4 (Smallest & Fastest, ~1,326x speed)"
-                id = 2
-            })
-            check(if (prefs.getString("model", "v3") == "v4") 2 else 1)
-            setOnCheckedChangeListener { _, id ->
-                prefs.edit().putString("model", if (id == 2) "v4" else "v3").apply()
-            }
+        val coreGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val rbBig = RadioButton(this).apply {
+            text = "Performance (Big Core — Fast Reading)"
+            id = 2001
         }
-        layout.addView(radioGroup)
+        val rbLittle = RadioButton(this).apply {
+            text = "LLM Eco (Little Core Cluster — Saves Big Cores)"
+            id = 2002
+        }
+        coreGroup.addView(rbBig)
+        coreGroup.addView(rbLittle)
+        if ((prefs.getString("core_mode", "big") ?: "big") == "little") {
+            rbLittle.isChecked = true
+        } else {
+            rbBig.isChecked = true
+        }
+        coreGroup.setOnCheckedChangeListener { _, checkedId ->
+            val mode = if (checkedId == 2002) "little" else "big"
+            prefs.edit().putString("core_mode", mode).apply()
+        }
+        layout.addView(coreGroup)
 
-        // 2. Speed Slider (0.5x to 2.0x)
+        // --- Speed Slider ---
         var speedScale = prefs.getFloat("speed_scale", 1.0f)
         val speedLabel = TextView(this).apply {
-            text = "Speed Multiplier: ${String.format("%.2f", speedScale)}x"
-            setPadding(0, 24, 0, 4)
+            text = String.format(Locale.US, "\nSpeed Multiplier: %.2fx", speedScale)
         }
-        val speedBar = SeekBar(this).apply {
-            max = 150 // 0.50 to 2.00
-            progress = ((speedScale - 0.5f) * 100).toInt()
+        val speedSeek = SeekBar(this).apply {
+            max = 150
+            progress = ((speedScale - 0.5f) * 100).toInt().coerceIn(0, 150)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    speedScale = 0.5f + (p / 100f)
-                    speedLabel.text = "Speed Multiplier: ${String.format("%.2f", speedScale)}x"
+                    speedScale = 0.5f + (p / 100.0f)
+                    speedLabel.text = String.format(Locale.US, "\nSpeed Multiplier: %.2fx", speedScale)
                     prefs.edit().putFloat("speed_scale", speedScale).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -77,21 +123,20 @@ class MainActivity : AppCompatActivity() {
             })
         }
         layout.addView(speedLabel)
-        layout.addView(speedBar)
+        layout.addView(speedSeek)
 
-        // 3. Pitch Slider (0.7x to 1.4x)
+        // --- Pitch Slider ---
         var pitchScale = prefs.getFloat("pitch_scale", 1.0f)
         val pitchLabel = TextView(this).apply {
-            text = "Pitch Multiplier: ${String.format("%.2f", pitchScale)}x"
-            setPadding(0, 16, 0, 4)
+            text = String.format(Locale.US, "Pitch Multiplier: %.2fx", pitchScale)
         }
-        val pitchBar = SeekBar(this).apply {
-            max = 70 // 0.70 to 1.40
-            progress = ((pitchScale - 0.7f) * 100).toInt()
+        val pitchSeek = SeekBar(this).apply {
+            max = 100
+            progress = ((pitchScale - 0.6f) * 100).toInt().coerceIn(0, 100)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    pitchScale = 0.7f + (p / 100f)
-                    pitchLabel.text = "Pitch Multiplier: ${String.format("%.2f", pitchScale)}x"
+                    pitchScale = 0.6f + (p / 100.0f)
+                    pitchLabel.text = String.format(Locale.US, "Pitch Multiplier: %.2fx", pitchScale)
                     prefs.edit().putFloat("pitch_scale", pitchScale).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -99,117 +144,94 @@ class MainActivity : AppCompatActivity() {
             })
         }
         layout.addView(pitchLabel)
-        layout.addView(pitchBar)
+        layout.addView(pitchSeek)
 
-        layout.addView(Button(this).apply {
-            text = "Reset Speed & Pitch"
-            setOnClickListener {
-                speedBar.progress = 50
-                pitchBar.progress = 30
-            }
-        })
-
-        // 4. Custom Preview Text Box
-        val inputBox = EditText(this).apply {
-            hint = "Enter custom text to preview..."
-            setText("Dr. Smith paid $42.50 for 3 items. That is 100% offline speech synthesis!")
-            minLines = 3
-        }
-        layout.addView(inputBox)
-
-        // 5. Speak / Sample / Stop Row
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnRow.addView(Button(this).apply {
-            text = "Preview Text"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { speakText(inputBox.text.toString()) }
-        })
-        btnRow.addView(Button(this).apply {
-            text = "Sample"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                speakText("The quick brown fox jumps over the lazy dog. Sentence splitting streams audio immediately.")
-            }
-        })
-        btnRow.addView(Button(this).apply {
-            text = "Stop"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f)
-            setOnClickListener { previewTts?.stop() }
-        })
-        layout.addView(btnRow)
-
-        // 6. Switches: Prewarm & Foreground Benchmark
-        layout.addView(Switch(this).apply {
-            text = "Prewarm model on service boot"
+        // --- Prewarm & Benchmark Switches ---
+        val prewarmSwitch = Switch(this).apply {
+            text = "Prewarm model on service start"
             isChecked = prefs.getBoolean("prewarm", true)
-            setPadding(0, 20, 0, 8)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean("prewarm", checked).apply()
             }
-        })
+        }
+        layout.addView(prewarmSwitch)
 
         val benchSwitch = Switch(this).apply {
-            text = "Show live benchmark (only while app is open)"
+            text = "Measure benchmark in foreground"
             isChecked = prefs.getBoolean("bench_enabled", true)
-            setPadding(0, 8, 0, 16)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean("bench_enabled", checked).apply()
-                benchText.visibility = if (checked) android.view.View.VISIBLE else android.view.View.GONE
             }
         }
         layout.addView(benchSwitch)
 
-        // 7. Readouts & System TTS Shortcut
-        benchText = TextView(this).apply {
-            text = MesmTtsService.lastBenchmark
-            visibility = if (benchSwitch.isChecked) android.view.View.VISIBLE else android.view.View.GONE
-            setPadding(0, 8, 0, 8)
+        // --- Sample Input & Test Buttons ---
+        val sampleText = "Dr. Smith paid \$42.50 for 3 items. That is 100% offline speech synthesis!"
+        val inputBox = EditText(this).apply {
+            setText(sampleText)
         }
-        statusText = TextView(this).apply {
-            text = "Status: Ready"
-            setPadding(0, 4, 0, 24)
-        }
-        layout.addView(benchText)
-        layout.addView(statusText)
+        layout.addView(inputBox)
 
-        layout.addView(Button(this).apply {
-            text = "Open Android System TTS Settings"
-            setOnClickListener { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
-        })
-
-        scroll.addView(layout)
-        setContentView(scroll)
-
-        initPreviewTts()
-    }
-
-    private fun initPreviewTts() {
-        previewTts = TextToSpeech(this, { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                previewTts?.language = Locale.US
+        val btnSpeak = Button(this).apply {
+            text = "Test Speak (1x)"
+            setOnClickListener {
+                speakTest(inputBox.text.toString())
             }
-        }, "tools.mesmer.tts")
+        }
+        layout.addView(btnSpeak)
+
+        val btnSpeak5x = Button(this).apply {
+            text = "Benchmark Speak (5x Paragraph)"
+            setOnClickListener {
+                val base = inputBox.text.toString().trim()
+                val longText = List(5) { base }.joinToString(" ")
+                speakTest(longText)
+            }
+        }
+        layout.addView(btnSpeak5x)
+
+        val btnStop = Button(this).apply {
+            text = "Stop"
+            setOnClickListener { tts?.stop() }
+        }
+        layout.addView(btnStop)
+
+        val btnSysSettings = Button(this).apply {
+            text = "Open Android TTS Settings"
+            setOnClickListener {
+                startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+            }
+        }
+        layout.addView(btnSysSettings)
+
+        setContentView(root)
+
+        tts = TextToSpeech(this, { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale.US
+            }
+        }, packageName)
     }
 
-    private fun speakText(text: String) {
-        if (previewTts == null) initPreviewTts()
-        previewTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "preview_${System.currentTimeMillis()}")
+    private fun speakTest(text: String) {
+        val params = Bundle()
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "mesm_test_${System.currentTimeMillis()}")
     }
 
     override fun onResume() {
         super.onResume()
         MesmTtsService.isAppForeground = true
-        handler.post(uiUpdater)
+        uiHandler.post(statusPoller)
     }
 
     override fun onPause() {
-        super.onPause()
         MesmTtsService.isAppForeground = false
-        handler.removeCallbacks(uiUpdater)
+        uiHandler.removeCallbacks(statusPoller)
+        super.onPause()
     }
 
     override fun onDestroy() {
-        previewTts?.shutdown()
+        tts?.shutdown()
         super.onDestroy()
     }
 }
