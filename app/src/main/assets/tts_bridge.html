@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"></head>
 <body>
 <script type="module">
-  let loadParadee = null;
+  const loaders = {};
   let tts = null;
   let currentModel = null;
   let currentJobId = 0;
@@ -64,15 +64,16 @@
     return t.replace(/\s+/g, " ").trim();
   }
 
-  // --- 2. ADAPTIVE CHUNKER (Fast 1st sentence <=90 chars, then ~300-char batches) ---
-  function splitChunks(text) {
+  // --- 2. ADAPTIVE CHUNKER ---
+  function splitChunks(text, isV5) {
     const parts = text.match(/[^.!?]+[.!?]+[\])'"`]*|.+$/g) || [text];
     const chunks = [];
     let buf = "";
     for (const raw of parts) {
       const s = raw.trim();
       if (!s) continue;
-      const limit = chunks.length === 0 ? 90 : 300;
+      // Fast 1st sentence <=90 chars; then 1200 chars for v5.9 (uncapped) or 300 for v3/v4
+      const limit = chunks.length === 0 ? 90 : (isV5 ? 1200 : 300);
       if (buf && (buf.length + s.length + 1) > limit) {
         chunks.push(buf);
         buf = s;
@@ -118,17 +119,19 @@
   // --- 4. ENGINE INIT & PREWARM ---
   window.initEngine = async (modelName) => {
     try {
-      if (!loadParadee) {
-        AndroidBridge.onLog("Importing paradee.mjs...");
-        const mod = await import("/assets/paradee/paradee.mjs");
-        loadParadee = mod.loadParadee;
+      const isV5 = modelName.startsWith("v59");
+      const engineKey = isV5 ? "v5" : "v3";
+      if (!loaders[engineKey]) {
+        AndroidBridge.onLog("Importing " + engineKey + " engine...");
+        const mod = await import(`/assets/paradee/${engineKey}/paradee.mjs`);
+        loaders[engineKey] = mod.loadParadee;
       }
       if (tts && currentModel === modelName) return;
 
       const t0 = performance.now();
       AndroidBridge.onLog("Loading offline model: " + modelName + "...");
       currentModel = modelName;
-      tts = await loadParadee({ model: modelName });
+      tts = await loaders[engineKey]({ model: modelName });
       await tts.synth("Hi.");
       const loadMs = Math.round(performance.now() - t0);
       AndroidBridge.onReady(tts.sampleRate || 24000, loadMs);
@@ -143,7 +146,7 @@
   };
 
   // --- 5. ADAPTIVE SYNTHESIS WITH FULL BENCHMARK ---
-  window.synthesize = async (rawText, speed, pitch, modelName, measureBench) => {
+  window.synthesize = async (rawText, speed, pitch, modelName, measureBench, useNormalizer = true) => {
     const jobId = ++currentJobId;
     try {
       if (!tts || currentModel !== modelName) {
@@ -151,8 +154,11 @@
       }
       if (!tts || jobId !== currentJobId) return;
 
-      const normalized = normalizeText(rawText);
-      const chunks = splitChunks(normalized);
+      const processedText = useNormalizer
+        ? normalizeText(rawText)
+        : rawText.replace(/\s+/g, " ").trim();
+
+      const chunks = splitChunks(processedText, modelName.startsWith("v59"));
       const sampleRate = tts.sampleRate || 24000;
 
       const effectiveSpeed = Math.max(0.5, Math.min(2.5, speed / pitch));
