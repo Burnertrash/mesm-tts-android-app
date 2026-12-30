@@ -169,6 +169,7 @@ class MesmTtsService : TextToSpeechService() {
         val coreMode = prefs.getString("core_mode", "big") ?: "big"
         val speedScale = prefs.getFloat("speed_scale", 1.0f)
         val pitchScale = prefs.getFloat("pitch_scale", 1.0f)
+        val useNormalizer = prefs.getBoolean("use_normalizer", true)
         val benchEnabled = prefs.getBoolean("bench_enabled", true) && isAppForeground
 
         val finalSpeed = ((request.speechRate / 100.0f) * speedScale).coerceIn(0.5f, 2.5f)
@@ -185,10 +186,11 @@ class MesmTtsService : TextToSpeechService() {
         mainHandler.post {
             applyCoreMode(coreMode)
             webView?.evaluateJavascript(
-                "window.synthesize($escapedText, $finalSpeed, $finalPitch, '$model', $benchEnabled)",
+                "window.synthesize($escapedText, $finalSpeed, $finalPitch, '$model', $benchEnabled, $useNormalizer)",
                 null
             )
         }
+
 
         while (!stopRequested) {
             val chunk = queue.poll(90, TimeUnit.SECONDS) ?: break
