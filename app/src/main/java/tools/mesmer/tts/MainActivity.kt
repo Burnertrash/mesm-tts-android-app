@@ -46,7 +46,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(layout)
 
         val title = TextView(this).apply {
-            text = "Mesm Offline TTS (Heart v3 / v4)"
+            text = "Mesm Offline TTS (Heart v3 / v4 / v5.9)"
             textSize = 20f
         }
         layout.addView(title)
@@ -65,14 +65,31 @@ class MainActivity : AppCompatActivity() {
 
         // --- Model Selector ---
         layout.addView(TextView(this).apply { text = "Voice Model:" })
-        val modelGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val rbV3 = RadioButton(this).apply { text = "Heart v3 (909 KB)"; id = 1001 }
-        val rbV4 = RadioButton(this).apply { text = "Heart v4 (565 KB)"; id = 1002 }
+        val modelGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val rbV59Hq = RadioButton(this).apply { text = "Heart v5.9 HQ (1.1 MB — Best Long Text)"; id = 1003 }
+        val rbV59Turbo = RadioButton(this).apply { text = "Heart v5.9 Turbo (661 KB — Fastest)"; id = 1004 }
+        val rbV3 = RadioButton(this).apply { text = "Heart v3 (930 KB — Highest Short UTMOS)"; id = 1001 }
+        val rbV4 = RadioButton(this).apply { text = "Heart v4 (578 KB — Legacy Fast)"; id = 1002 }
+
+        modelGroup.addView(rbV59Hq)
+        modelGroup.addView(rbV59Turbo)
         modelGroup.addView(rbV3)
         modelGroup.addView(rbV4)
-        if ((prefs.getString("model", "v3") ?: "v3") == "v4") rbV4.isChecked = true else rbV3.isChecked = true
+
+        when (prefs.getString("model", "v59_hq") ?: "v59_hq") {
+            "v59_turbo" -> rbV59Turbo.isChecked = true
+            "v3" -> rbV3.isChecked = true
+            "v4" -> rbV4.isChecked = true
+            else -> rbV59Hq.isChecked = true
+        }
+
         modelGroup.setOnCheckedChangeListener { _, checkedId ->
-            val m = if (checkedId == 1002) "v4" else "v3"
+            val m = when (checkedId) {
+                1004 -> "v59_turbo"
+                1001 -> "v3"
+                1002 -> "v4"
+                else -> "v59_hq"
+            }
             prefs.edit().putString("model", m).apply()
         }
         layout.addView(modelGroup)
@@ -145,7 +162,16 @@ class MainActivity : AppCompatActivity() {
         layout.addView(pitchLabel)
         layout.addView(pitchSeek)
 
-        // --- Prewarm & Benchmark Switches ---
+        // --- Feature Switches ---
+        val normalizeSwitch = Switch(this).apply {
+            text = "Use custom text normalizer ($, %, Dr.)"
+            isChecked = prefs.getBoolean("use_normalizer", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("use_normalizer", checked).apply()
+            }
+        }
+        layout.addView(normalizeSwitch)
+
         val prewarmSwitch = Switch(this).apply {
             text = "Prewarm model on service start"
             isChecked = prefs.getBoolean("prewarm", true)
@@ -168,17 +194,19 @@ class MainActivity : AppCompatActivity() {
         val btnReset = Button(this).apply {
             text = "Reset to Defaults"
             setOnClickListener {
-                rbV3.isChecked = true
+                rbV59Hq.isChecked = true
                 rbBig.isChecked = true
-                speedSeek.progress = 50   // 0.5f + 0.50f = 1.00x
-                pitchSeek.progress = 40   // 0.6f + 0.40f = 1.00x
+                speedSeek.progress = 50   // 1.00x
+                pitchSeek.progress = 40   // 1.00x
+                normalizeSwitch.isChecked = true
                 prewarmSwitch.isChecked = true
                 benchSwitch.isChecked = true
                 prefs.edit()
-                    .putString("model", "v3")
+                    .putString("model", "v59_hq")
                     .putString("core_mode", "big")
                     .putFloat("speed_scale", 1.0f)
                     .putFloat("pitch_scale", 1.0f)
+                    .putBoolean("use_normalizer", true)
                     .putBoolean("prewarm", true)
                     .putBoolean("bench_enabled", true)
                     .apply()
