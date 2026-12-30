@@ -11,59 +11,56 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download Offline Heart v3/v4 Assets
+      - name: Download Offline Heart v3/v4 & v5.9 Assets
         run: |
-          mkdir -p app/src/main/assets/paradee
+          mkdir -p app/src/main/assets/paradee/v3 app/src/main/assets/paradee/v5
           
           python3 - << 'EOF'
           import re, os, posixpath, urllib.request
 
-          host = "https://" + "mesmer" + ".tools"
-          base_url = host + "/paradee/v3/"
-          out_dir = "app/src/main/assets/paradee"
-
+          host = "https://mesmer.tools"
           headers = {
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
               "Referer": host + "/",
               "Accept": "*/*"
           }
 
-          downloaded = set()
-          queue = [
-              "paradee.mjs",
-              "models/v3.pdn",
-              "models/v4.pdn",
-              "frontend/us.plx2",
-              "frontend/misaki.js"
+          bundles = [
+              (host + "/paradee/v3/", "app/src/main/assets/paradee/v3", [
+                  "paradee.mjs", "models/v3.pdn", "models/v4.pdn", "frontend/us.plx2", "frontend/misaki.js"
+              ]),
+              (host + "/paradee/v5/", "app/src/main/assets/paradee/v5", [
+                  "paradee.mjs", "models/v59_hq.pdn5", "models/v59_turbo.pdn5"
+              ])
           ]
 
-          def fetch(rel_path):
-              rel_path = posixpath.normpath(rel_path).lstrip("./")
-              if rel_path in downloaded or rel_path.startswith(".."):
-                  return
-              downloaded.add(rel_path)
-              url = base_url + rel_path
-              dest = os.path.join(out_dir, rel_path)
-              os.makedirs(os.path.dirname(dest), exist_ok=True)
-              try:
-                  req = urllib.request.Request(url, headers=headers)
-                  with urllib.request.urlopen(req) as resp, open(dest, "wb") as f:
-                      data = resp.read()
-                      f.write(data)
-                  print(f"Downloaded: {rel_path} ({len(data)} bytes)")
-                  if rel_path.endswith((".mjs", ".js")):
-                      text = data.decode("utf-8", errors="ignore")
-                      parent = posixpath.dirname(rel_path)
-                      found = re.findall(r'["\']([a-zA-Z0-9_./-]+\.(?:wasm|plx2|pdn|mjs|js|json))["\']', text)
-                      for f_ref in found:
-                          resolved = posixpath.normpath(posixpath.join(parent, f_ref))
-                          queue.append(resolved)
-              except Exception as e:
-                  print(f"Skipped {rel_path}: {e}")
-
-          while queue:
-              fetch(queue.pop(0))
+          for base_url, out_dir, initial_queue in bundles:
+              downloaded = set()
+              queue = list(initial_queue)
+              while queue:
+                  rel_path = posixpath.normpath(queue.pop(0)).lstrip("./")
+                  if rel_path in downloaded or rel_path.startswith(".."):
+                      continue
+                  downloaded.add(rel_path)
+                  url = base_url + rel_path
+                  dest = os.path.join(out_dir, rel_path)
+                  os.makedirs(os.path.dirname(dest), exist_ok=True)
+                  try:
+                      req = urllib.request.Request(url, headers=headers)
+                      with urllib.request.urlopen(req) as resp, open(dest, "wb") as f:
+                          data = resp.read()
+                          f.write(data)
+                      print(f"Downloaded [{out_dir}]: {rel_path} ({len(data)} bytes)")
+                      if rel_path.endswith((".mjs", ".js")):
+                          text = data.decode("utf-8", errors="ignore")
+                          parent = posixpath.dirname(rel_path)
+                          found = re.findall(r'["\']([a-zA-Z0-9_./-]+\.(?:wasm|plx2|plx3|pdn|pdn5|mjs|js|json))["\']', text)
+                          for f_ref in found:
+                              queue.append(posixpath.normpath(posixpath.join(parent, f_ref)))
+                  except Exception as e:
+                      print(f"Skipped {rel_path}: {e}")
           EOF
+
 
           find app/src/main/assets/paradee -type f -empty -delete
           ls -lhR app/src/main/assets/paradee
