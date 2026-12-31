@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -12,6 +15,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -23,6 +27,22 @@ class MainActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private lateinit var statusView: TextView
     private lateinit var benchmarkView: TextView
+
+    private val modelKeys = listOf("v3", "v4", "v2g_v3", "v59_hq", "v59_turbo")
+    private val modelLabels = listOf(
+        "Heart v3 (Default • 930 KB)",
+        "Heart v4 (Fast v3 • 578 KB)",
+        "Heart v2g+ (Max Quality • 1.9 MB)",
+        "Heart v5.9 HQ (Long Text • 1.1 MB)",
+        "Heart v5.9 Turbo (Fastest • 661 KB)"
+    )
+
+    private val chunkKeys = listOf("adaptive", "single", "sentence")
+    private val chunkLabels = listOf(
+        "Adaptive (Fast 1st + Batch)",
+        "Single Pass (No Split)",
+        "Sentence-by-Sentence"
+    )
 
     private val statusPoller = object : Runnable {
         override fun run() {
@@ -36,94 +56,134 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
-        val pad = (16 * resources.displayMetrics.density).toInt()
+        val pad = (12 * resources.displayMetrics.density).toInt()
 
-        val root = ScrollView(this)
-        val layout = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
         }
-        root.addView(layout)
 
-        val title = TextView(this).apply {
-            text = "Mesm Offline TTS (Heart v3 / v4 / v5.9)"
-            textSize = 20f
-        }
-        layout.addView(title)
-
+        // --- PINNED TOP BAR: Status, Benchmark, Input & Action Buttons ---
         statusView = TextView(this).apply {
             text = "Status: ${MesmTtsService.lastStatus}"
-            setPadding(0, pad / 2, 0, pad / 4)
+            textSize = 13f
         }
-        layout.addView(statusView)
+        root.addView(statusView)
 
         benchmarkView = TextView(this).apply {
             text = MesmTtsService.lastBenchmark
-            setPadding(0, 0, 0, pad)
+            textSize = 13f
+            setPadding(0, 2, 0, pad / 2)
         }
-        layout.addView(benchmarkView)
+        root.addView(benchmarkView)
 
-        // --- Model Selector ---
-        layout.addView(TextView(this).apply { text = "Voice Model:" })
-        val modelGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        val rbV59Hq = RadioButton(this).apply { text = "Heart v5.9 HQ (1.1 MB — Best Long Text)"; id = 1003 }
-        val rbV59Turbo = RadioButton(this).apply { text = "Heart v5.9 Turbo (661 KB — Fastest)"; id = 1004 }
-        val rbV3 = RadioButton(this).apply { text = "Heart v3 (930 KB — Highest Short UTMOS)"; id = 1001 }
-        val rbV4 = RadioButton(this).apply { text = "Heart v4 (578 KB — Legacy Fast)"; id = 1002 }
-
-        modelGroup.addView(rbV59Hq)
-        modelGroup.addView(rbV59Turbo)
-        modelGroup.addView(rbV3)
-        modelGroup.addView(rbV4)
-
-        when (prefs.getString("model", "v59_hq") ?: "v59_hq") {
-            "v59_turbo" -> rbV59Turbo.isChecked = true
-            "v3" -> rbV3.isChecked = true
-            "v4" -> rbV4.isChecked = true
-            else -> rbV59Hq.isChecked = true
+        val sampleText = "Dr. Smith paid \$42.50 for 3 items. That is 100% offline speech synthesis!"
+        val inputBox = EditText(this).apply {
+            setText(sampleText)
+            maxLines = 3
+            textSize = 14f
         }
+        root.addView(inputBox)
 
-        modelGroup.setOnCheckedChangeListener { _, checkedId ->
-            val m = when (checkedId) {
-                1004 -> "v59_turbo"
-                1001 -> "v3"
-                1002 -> "v4"
-                else -> "v59_hq"
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, pad / 2)
+        }
+        val btnSpeak = Button(this).apply {
+            text = "Speak (1x)"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { speakTest(inputBox.text.toString()) }
+        }
+        val btnSpeak5x = Button(this).apply {
+            text = "Bench (5x)"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                val base = inputBox.text.toString().trim()
+                speakTest(List(5) { base }.joinToString(" "))
             }
-            prefs.edit().putString("model", m).apply()
         }
-        layout.addView(modelGroup)
+        val btnStop = Button(this).apply {
+            text = "Stop"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f)
+            setOnClickListener { tts?.stop() }
+        }
+        btnRow.addView(btnSpeak)
+        btnRow.addView(btnSpeak5x)
+        btnRow.addView(btnStop)
+        root.addView(btnRow)
 
-        // --- CPU Core Scheduling Selector ---
-        layout.addView(TextView(this).apply {
-            text = "\nCPU Core Priority (1 Relaxed SIMD Thread):"
+        // --- SCROLLABLE SETTINGS BELOW ---
+        val scroll = ScrollView(this)
+        val settingsLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(settingsLayout)
+        root.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+
+        // 1. Model Dropdown
+        settingsLayout.addView(TextView(this).apply { text = "Voice Model:" })
+        val modelSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, modelLabels)
+            val savedModel = prefs.getString("model", "v3") ?: "v3"
+            setSelection(modelKeys.indexOf(savedModel).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    prefs.edit().putString("model", modelKeys[pos]).apply()
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+        settingsLayout.addView(modelSpinner)
+
+        // 2. Chunking Dropdown
+        settingsLayout.addView(TextView(this).apply {
+            text = "Chunking Strategy:"
+            setPadding(0, pad / 2, 0, 0)
         })
-        val coreGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val chunkSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, chunkLabels)
+            val savedChunk = prefs.getString("chunk_mode", "adaptive") ?: "adaptive"
+            setSelection(chunkKeys.indexOf(savedChunk).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    prefs.edit().putString("chunk_mode", chunkKeys[pos]).apply()
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+        settingsLayout.addView(chunkSpinner)
+
+        // 3. CPU Core Scheduling (Side-by-side)
+        settingsLayout.addView(TextView(this).apply {
+            text = "CPU Core Priority:"
+            setPadding(0, pad / 2, 0, 0)
+        })
+        val coreGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         val rbBig = RadioButton(this).apply {
-            text = "Performance (Big Core — Fast Reading)"
+            text = "Big Core (Fast)"
             id = 2001
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val rbLittle = RadioButton(this).apply {
-            text = "LLM Eco (Little Core Cluster — Saves Big Cores)"
+            text = "Little Core (Eco)"
             id = 2002
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         coreGroup.addView(rbBig)
         coreGroup.addView(rbLittle)
-        if ((prefs.getString("core_mode", "big") ?: "big") == "little") {
-            rbLittle.isChecked = true
-        } else {
-            rbBig.isChecked = true
-        }
+        if ((prefs.getString("core_mode", "big") ?: "big") == "little") rbLittle.isChecked = true else rbBig.isChecked = true
         coreGroup.setOnCheckedChangeListener { _, checkedId ->
-            val mode = if (checkedId == 2002) "little" else "big"
-            prefs.edit().putString("core_mode", mode).apply()
+            prefs.edit().putString("core_mode", if (checkedId == 2002) "little" else "big").apply()
         }
-        layout.addView(coreGroup)
+        settingsLayout.addView(coreGroup)
 
-        // --- Speed Slider ---
+        // 4. Speed & Pitch Sliders
         var speedScale = prefs.getFloat("speed_scale", 1.0f)
         val speedLabel = TextView(this).apply {
-            text = String.format(Locale.US, "\nSpeed Multiplier: %.2fx", speedScale)
+            text = String.format(Locale.US, "Speed Multiplier: %.2fx", speedScale)
+            setPadding(0, pad / 2, 0, 0)
         }
         val speedSeek = SeekBar(this).apply {
             max = 150
@@ -131,20 +191,20 @@ class MainActivity : AppCompatActivity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     speedScale = 0.5f + (p / 100.0f)
-                    speedLabel.text = String.format(Locale.US, "\nSpeed Multiplier: %.2fx", speedScale)
+                    speedLabel.text = String.format(Locale.US, "Speed Multiplier: %.2fx", speedScale)
                     prefs.edit().putFloat("speed_scale", speedScale).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
-        layout.addView(speedLabel)
-        layout.addView(speedSeek)
+        settingsLayout.addView(speedLabel)
+        settingsLayout.addView(speedSeek)
 
-        // --- Pitch Slider ---
         var pitchScale = prefs.getFloat("pitch_scale", 1.0f)
         val pitchLabel = TextView(this).apply {
             text = String.format(Locale.US, "Pitch Multiplier: %.2fx", pitchScale)
+            setPadding(0, pad / 3, 0, 0)
         }
         val pitchSeek = SeekBar(this).apply {
             max = 100
@@ -159,50 +219,51 @@ class MainActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
-        layout.addView(pitchLabel)
-        layout.addView(pitchSeek)
+        settingsLayout.addView(pitchLabel)
+        settingsLayout.addView(pitchSeek)
 
-        // --- Feature Switches ---
+        // 5. Switches
         val normalizeSwitch = Switch(this).apply {
-            text = "Use custom text normalizer ($, %, Dr.)"
+            text = "Custom text normalizer ($, %, Dr.)"
             isChecked = prefs.getBoolean("use_normalizer", true)
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean("use_normalizer", checked).apply()
-            }
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("use_normalizer", checked).apply() }
         }
-        layout.addView(normalizeSwitch)
+        settingsLayout.addView(normalizeSwitch)
 
         val prewarmSwitch = Switch(this).apply {
             text = "Prewarm model on service start"
             isChecked = prefs.getBoolean("prewarm", true)
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean("prewarm", checked).apply()
-            }
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("prewarm", checked).apply() }
         }
-        layout.addView(prewarmSwitch)
+        settingsLayout.addView(prewarmSwitch)
 
         val benchSwitch = Switch(this).apply {
             text = "Measure benchmark in foreground"
             isChecked = prefs.getBoolean("bench_enabled", true)
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean("bench_enabled", checked).apply()
-            }
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("bench_enabled", checked).apply() }
         }
-        layout.addView(benchSwitch)
+        settingsLayout.addView(benchSwitch)
 
-        // --- Reset to Defaults Button ---
+        // 6. Bottom Utility Row (Reset + TTS Settings side-by-side)
+        val utilRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, pad / 2, 0, 0)
+        }
         val btnReset = Button(this).apply {
-            text = "Reset to Defaults"
+            text = "Reset Defaults"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
-                rbV59Hq.isChecked = true
+                modelSpinner.setSelection(0) // v3
+                chunkSpinner.setSelection(0) // adaptive
                 rbBig.isChecked = true
-                speedSeek.progress = 50   // 1.00x
-                pitchSeek.progress = 40   // 1.00x
+                speedSeek.progress = 50
+                pitchSeek.progress = 40
                 normalizeSwitch.isChecked = true
                 prewarmSwitch.isChecked = true
                 benchSwitch.isChecked = true
                 prefs.edit()
-                    .putString("model", "v59_hq")
+                    .putString("model", "v3")
+                    .putString("chunk_mode", "adaptive")
                     .putString("core_mode", "big")
                     .putFloat("speed_scale", 1.0f)
                     .putFloat("pitch_scale", 1.0f)
@@ -212,46 +273,14 @@ class MainActivity : AppCompatActivity() {
                     .apply()
             }
         }
-        layout.addView(btnReset)
-
-        // --- Sample Input & Test Buttons ---
-        val sampleText = "Dr. Smith paid \$42.50 for 3 items. That is 100% offline speech synthesis!"
-        val inputBox = EditText(this).apply {
-            setText(sampleText)
-        }
-        layout.addView(inputBox)
-
-        val btnSpeak = Button(this).apply {
-            text = "Test Speak (1x)"
-            setOnClickListener {
-                speakTest(inputBox.text.toString())
-            }
-        }
-        layout.addView(btnSpeak)
-
-        val btnSpeak5x = Button(this).apply {
-            text = "Benchmark Speak (5x Paragraph)"
-            setOnClickListener {
-                val base = inputBox.text.toString().trim()
-                val longText = List(5) { base }.joinToString(" ")
-                speakTest(longText)
-            }
-        }
-        layout.addView(btnSpeak5x)
-
-        val btnStop = Button(this).apply {
-            text = "Stop"
-            setOnClickListener { tts?.stop() }
-        }
-        layout.addView(btnStop)
-
         val btnSysSettings = Button(this).apply {
-            text = "Open Android TTS Settings"
-            setOnClickListener {
-                startActivity(Intent("com.android.settings.TTS_SETTINGS"))
-            }
+            text = "Android TTS Settings"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
         }
-        layout.addView(btnSysSettings)
+        utilRow.addView(btnReset)
+        utilRow.addView(btnSysSettings)
+        settingsLayout.addView(utilRow)
 
         setContentView(root)
 
