@@ -1,4 +1,4 @@
-package com.mesm.tts
+package tools.mesmer.tts
 
 import android.content.ContentValues
 import android.content.Context
@@ -8,16 +8,15 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.provider.MediaStore
 import android.speech.tts.SynthesisCallback
 import android.speech.tts.SynthesisRequest
 import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
-import android.speech.tts.Voice
 import android.util.Base64
-import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -36,32 +35,33 @@ import java.util.concurrent.TimeUnit
 
 class MesmTtsService : TextToSpeechService() {
 
+    private var webView: WebView? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var activeCallback: SynthesisCallback? = null
+    @Volatile private var synthesisLatch: CountDownLatch? = null
+    @Volatile private var audioQueue: LinkedBlockingQueue<ByteArray>? = null
+    @Volatile private var stopRequested: Boolean = false
+    private val pageLoadedLatch = CountDownLatch(1)
+    private var sampleRate = 24000
+    private var appliedCoreMode: String = ""
+    private var captureBuffer: ByteArrayOutputStream? = null
+
     companion object {
-        private const val TAG = "MesmTtsService"
-        private const val VOICE_NAME = "mesm-heart-en-us"
-
+        private val END_OF_STREAM = ByteArray(0)
+        @Volatile var lastStatus: String = "Service waiting for first request..."
+        @Volatile var lastBenchmark: String = "No benchmark run yet"
         @Volatile var isAppForeground: Boolean = false
-        @Volatile var lastStatusText: String = "Status: Idle"
-        @Volatile var lastBenchText: String = "Benchmark: Ready (press Test Voice)"
-        @Volatile var statusListener: ((String, String) -> Unit)? = null
 
-        // Cache of the most recent stereo PCM stream for "Save Last WAV"
         private val wavLock = Any()
         @Volatile private var lastStereoPcm: ByteArray? = null
         @Volatile private var lastSampleRate: Int = 24000
-
-        private fun updateStatus(status: String? = null, bench: String? = null) {
-            if (status != null) lastStatusText = status
-            if (bench != null) lastBenchText = bench
-            statusListener?.invoke(lastStatusText, lastBenchText)
-        }
 
         fun saveLastWavToDownloads(context: Context): Result<String> {
             val pcmData: ByteArray
             val rate: Int
             synchronized(wavLock) {
                 pcmData = lastStereoPcm ?: return Result.failure(
-                    IllegalStateException("No audio cached yet. Press Test Voice first.")
+                    IllegalStateException("No audio cached yet. Press Speak first.")
                 )
                 rate = lastSampleRate
             }
@@ -119,8 +119,8 @@ class MesmTtsService : TextToSpeechService() {
                 putInt(chunkSize)
                 put("WAVE".toByteArray(Charsets.US_ASCII))
                 put("fmt ".toByteArray(Charsets.US_ASCII))
-                putInt(16) // PCM subchunk size
-                putShort(1) // AudioFormat = 1 (PCM)
+                putInt(16)
+                putShort(1) // PCM
                 putShort(numChannels.toShort())
                 putInt(sampleRate)
                 putInt(byteRate)
@@ -137,76 +137,95 @@ class MesmTtsService : TextToSpeechService() {
         }
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var webView: WebView? = null
-    private var sampleRate = 24000
-    private val readyLatch = CountDownLatch(1)
-
-    @Volatile private var activeCallback: SynthesisCallback? = null
-    @Volatile private var audioQueue: LinkedBlockingQueue<ByteArray>? = null
-    @Volatile private var synthesisLatch: CountDownLatch? = null
-    @Volatile private var stopRequested = false
-
-    private var lastAppliedCoreMode = ""
-    private var captureBuffer: ByteArrayOutputStream? = null
+    private fun applyCoreMode(mode: String) {
+        if (mode == appliedCoreMode) return
+        appliedCoreMode = mode
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val policy = if (mode == "little") {
+                WebView.RENDERER_PRIORITY_WAIVED
+            } else {
+                WebView.RENDERER_PRIORITY_IMPORTANT
+            }
+            webView?.setRendererPriorityPolicy(policy, false)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        updateStatus(status = "Status: Initializing WebView & WASM...")
-        mainHandler.post { initWebView() }
-    }
+        lastStatus = "Starting offline WebView..."
+        val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
+        val defaultModel = prefs.getString("model", "v3") ?: "v3"
+        val prewarm = prefs.getBoolean("prewarm", true)
+        val coreMode = prefs.getString("core_mode", "big") ?: "big"
 
-    private fun initWebView() {
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
-        val wv = WebView(applicationContext).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(
-                    view: WebView,
-                    request: WebResourceRequest
-                ): WebResourceResponse? {
-                    return assetLoader.shouldInterceptRequest(request.url)
+        mainHandler.post {
+            webView = WebView(applicationContext).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                        if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            lastStatus = "JS Error: ${cm.message()} (line ${cm.lineNumber()})"
+                        }
+                        return true
+                    }
                 }
+
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest
+                    ): WebResourceResponse? {
+                        val url = request.url
+                        val resp = assetLoader.shouldInterceptRequest(url)
+                        if (resp == null) {
+                            lastStatus = "Blocked/Missing URL: $url"
+                            return null
+                        }
+                        val path = url.path ?: ""
+                        val mime = when {
+                            path.endsWith(".mjs") || path.endsWith(".js") -> "text/javascript"
+                            path.endsWith(".wasm") -> "application/wasm"
+                            path.endsWith(".json") -> "application/json"
+                            else -> resp.mimeType ?: "application/octet-stream"
+                        }
+                        resp.mimeType = mime
+                        resp.responseHeaders = (resp.responseHeaders ?: emptyMap()) + mapOf(
+                            "Access-Control-Allow-Origin" to "*",
+                            "Content-Type" to mime
+                        )
+                        return resp
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (prewarm) {
+                            evaluateJavascript("if (window.initEngine) window.initEngine('$defaultModel')", null)
+                        }
+                    }
+                }
+                addJavascriptInterface(BridgeInterface(), "AndroidBridge")
+                loadUrl("https://" + "appassets.androidplatform.net" + "/assets/tts_bridge.html")
             }
-            addJavascriptInterface(Bridge(), "AndroidBridge")
-            loadUrl("https://androidplatform.net")
+            applyCoreMode(coreMode)
         }
-        webView = wv
     }
 
-    private fun applyCoreMode(mode: String) {
-        if (mode == lastAppliedCoreMode) return
-        lastAppliedCoreMode = mode
-        try {
-            val tid = Process.myTid()
-            when (mode) {
-                "big" -> Process.setThreadPriority(tid, Process.THREAD_PRIORITY_URGENT_AUDIO)
-                "little" -> Process.setThreadPriority(tid, Process.THREAD_PRIORITY_BACKGROUND)
-                else -> Process.setThreadPriority(tid, Process.THREAD_PRIORITY_DEFAULT)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Core/priority hint skipped: ${e.message}")
-        }
+    override fun onDestroy() {
+        mainHandler.post { webView?.destroy() }
+        super.onDestroy()
     }
 
     override fun onIsLanguageAvailable(lang: String?, country: String?, variant: String?): Int {
-        if (lang == null) return TextToSpeech.LANG_NOT_SUPPORTED
-        val l = lang.lowercase(Locale.US)
-        if (l == "eng" || l == "en") {
-            val c = country?.uppercase(Locale.US) ?: ""
-            return if (c == "USA" || c == "US" || c.isEmpty()) {
-                TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
-            } else {
-                TextToSpeech.LANG_AVAILABLE
-            }
+        return if (lang.equals("eng", ignoreCase = true) || lang.equals("en", ignoreCase = true)) {
+            TextToSpeech.LANG_COUNTRY_AVAILABLE
+        } else {
+            TextToSpeech.LANG_NOT_SUPPORTED
         }
-        return TextToSpeech.LANG_NOT_SUPPORTED
     }
 
     override fun onGetLanguage(): Array<String> = arrayOf("eng", "USA", "")
@@ -215,44 +234,29 @@ class MesmTtsService : TextToSpeechService() {
         return onIsLanguageAvailable(lang, country, variant)
     }
 
-    override fun onGetVoices(): List<Voice> {
-        return listOf(
-            Voice(
-                VOICE_NAME,
-                Locale.US,
-                Voice.QUALITY_HIGH,
-                Voice.LATENCY_LOW,
-                false,
-                emptySet()
-            )
-        )
-    }
-
-    override fun onGetDefaultVoiceNameFor(lang: String?, country: String?, variant: String?): String {
-        return VOICE_NAME
-    }
-
-    override fun onIsValidVoiceName(voiceName: String?): Int {
-        return if (voiceName == VOICE_NAME) TextToSpeech.SUCCESS else TextToSpeech.ERROR
-    }
-
-    override fun onLoadVoice(voiceName: String?): Int {
-        return if (voiceName == VOICE_NAME) TextToSpeech.SUCCESS else TextToSpeech.ERROR
+    override fun onStop() {
+        stopRequested = true
+        mainHandler.post {
+            webView?.evaluateJavascript("if (window.cancelSynthesis) window.cancelSynthesis()", null)
+        }
+        audioQueue?.clear()
+        audioQueue?.offer(END_OF_STREAM)
+        activeCallback = null
+        synthesisLatch?.countDown()
     }
 
     override fun onSynthesizeText(request: SynthesisRequest?, callback: SynthesisCallback?) {
         if (request == null || callback == null) return
-
-        if (!readyLatch.await(15, TimeUnit.SECONDS)) {
-            Log.e(TAG, "Engine readiness timeout")
-            callback.error()
-            return
-        }
-
         val text = request.charSequenceText?.toString()?.trim() ?: ""
         if (text.isEmpty()) {
             callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 2)
             callback.done()
+            return
+        }
+
+        if (!pageLoadedLatch.await(15, TimeUnit.SECONDS)) {
+            lastStatus = "Timeout: tts_bridge.html did not finish loading"
+            callback.error()
             return
         }
 
@@ -279,9 +283,7 @@ class MesmTtsService : TextToSpeechService() {
         audioQueue = queue
         activeCallback = callback
         captureBuffer = ByteArrayOutputStream()
-
-        // 2 = Stereo (interleaved L/R 16-bit PCM)
-        callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 2)
+        callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 2) // 2 = STEREO
         synthesisLatch = CountDownLatch(1)
 
         val escapedText = JSONObject.quote(text)
@@ -293,83 +295,58 @@ class MesmTtsService : TextToSpeechService() {
             )
         }
 
-        try {
-            val maxChunkSize = callback.maxBufferSize
-            while (!stopRequested) {
-                val chunk = queue.poll(50, TimeUnit.MILLISECONDS)
-                if (chunk != null) {
-                    if (chunk.isEmpty()) break // Sentinel for end of stream
-                    var offset = 0
-                    while (offset < chunk.size && !stopRequested) {
-                        val len = minOf(maxChunkSize, chunk.size - offset)
-                        callback.audioAvailable(chunk, offset, len)
-                        offset += len
-                    }
-                } else if (synthesisLatch?.count == 0L && queue.isEmpty()) {
-                    break
-                }
+        while (!stopRequested) {
+            val chunk = queue.poll(90, TimeUnit.SECONDS) ?: break
+            if (chunk === END_OF_STREAM) break
+            var offset = 0
+            val maxBytes = callback.maxBufferSize.coerceAtLeast(4096)
+            while (offset < chunk.size && !stopRequested) {
+                val count = minOf(maxBytes, chunk.size - offset)
+                callback.audioAvailable(chunk, offset, count)
+                offset += count
             }
+        }
 
-            if (!stopRequested) {
-                callback.done()
-                captureBuffer?.toByteArray()?.let { captured ->
-                    if (captured.isNotEmpty()) {
-                        synchronized(wavLock) {
-                            lastStereoPcm = captured
-                            lastSampleRate = sampleRate
-                        }
+        if (!stopRequested) {
+            callback.done()
+            captureBuffer?.toByteArray()?.let { captured ->
+                if (captured.isNotEmpty()) {
+                    synchronized(wavLock) {
+                        lastStereoPcm = captured
+                        lastSampleRate = sampleRate
                     }
                 }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Audio streaming error", e)
-            callback.error()
-        } finally {
-            activeCallback = null
-            audioQueue = null
-            captureBuffer = null
         }
+        activeCallback = null
+        audioQueue = null
+        captureBuffer = null
     }
 
-    override fun onStop() {
-        stopRequested = true
-        audioQueue?.offer(ByteArray(0))
-        synthesisLatch?.countDown()
-    }
-
-    override fun onDestroy() {
-        onStop()
-        mainHandler.post {
-            webView?.destroy()
-            webView = null
-        }
-        super.onDestroy()
-    }
-
-    inner class Bridge {
+    inner class BridgeInterface {
         @JavascriptInterface
-        fun onReady(rate: Int) {
-            sampleRate = if (rate > 0) rate else 24000
-            readyLatch.countDown()
-            updateStatus(status = "Status: Engine Ready (${sampleRate}Hz Stereo)")
+        fun onPageLoaded() {
+            lastStatus = "Bridge loaded, initializing model..."
+            pageLoadedLatch.countDown()
+        }
+
+        @JavascriptInterface
+        fun onReady(rate: Int, loadMs: Int) {
+            sampleRate = rate
+            lastStatus = "Ready (${rate}Hz Stereo, prewarmed in ${loadMs}ms)"
+        }
+
+        @JavascriptInterface
+        fun onLog(msg: String) {
+            lastStatus = msg
         }
 
         @JavascriptInterface
         fun onAudioChunk(base64Pcm: String) {
             if (stopRequested) return
-            try {
-                val pcmBytes = Base64.decode(base64Pcm, Base64.DEFAULT)
-                captureBuffer?.write(pcmBytes)
-                audioQueue?.offer(pcmBytes)
-            } catch (e: Exception) {
-                Log.e(TAG, "Base64 decode error", e)
-            }
-        }
-
-        @JavascriptInterface
-        fun onDone() {
-            audioQueue?.offer(ByteArray(0))
-            synthesisLatch?.countDown()
+            val bytes = Base64.decode(base64Pcm, Base64.DEFAULT)
+            captureBuffer?.write(bytes)
+            audioQueue?.offer(bytes)
         }
 
         @JavascriptInterface
@@ -377,18 +354,25 @@ class MesmTtsService : TextToSpeechService() {
             synthX: String,
             e2eX: String,
             fxMs: Int,
-            firstMs: Int,
+            firstAudioMs: Int,
             audioSec: String
         ) {
-            val summary = "Synth: ${synthX}x | E2E: ${e2eX}x (FX+Bridge: ${fxMs}ms | 1st: ${firstMs}ms | Audio: ${audioSec}s)"
-            updateStatus(bench = summary)
+            lastBenchmark = "Synth: ${synthX}x | E2E: ${e2eX}x (FX+Bridge: ${fxMs}ms | 1st: ${firstAudioMs}ms | Audio: ${audioSec}s)"
         }
 
         @JavascriptInterface
-        fun onError(msg: String) {
-            Log.e(TAG, msg)
-            updateStatus(status = "Status: $msg")
-            audioQueue?.offer(ByteArray(0))
+        fun onDone() {
+            lastStatus = "Generated (playing audio...)"
+            audioQueue?.offer(END_OF_STREAM)
+            synthesisLatch?.countDown()
+        }
+
+        @JavascriptInterface
+        fun onError(err: String) {
+            lastStatus = "Error: $err"
+            stopRequested = true
+            audioQueue?.offer(END_OF_STREAM)
+            activeCallback?.error()
             synthesisLatch?.countDown()
         }
     }
