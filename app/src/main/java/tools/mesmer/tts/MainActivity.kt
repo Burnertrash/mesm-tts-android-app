@@ -222,6 +222,50 @@ class MainActivity : AppCompatActivity() {
         settingsLayout.addView(pitchLabel)
         settingsLayout.addView(pitchSeek)
 
+            // --- Ethereal AI Reverb (Mix & Shimmer) ---
+        var fxMix = prefs.getFloat("fx_mix", 0.0f)
+        val fxMixLabel = TextView(this).apply {
+            text = String.format(Locale.US, "AI Reverb Mix: %d%%", (fxMix * 100).toInt())
+            setPadding(0, pad / 3, 0, 0)
+        }
+        val fxMixSeek = SeekBar(this).apply {
+            max = 100
+            progress = (fxMix * 100).toInt().coerceIn(0, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    fxMix = p / 100.0f
+                    fxMixLabel.text = String.format(Locale.US, "AI Reverb Mix: %d%%", p)
+                    prefs.edit().putFloat("fx_mix", fxMix).apply()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        settingsLayout.addView(fxMixLabel)
+        settingsLayout.addView(fxMixSeek)
+
+        var fxShimmer = prefs.getFloat("fx_shimmer", 0.5f)
+        val fxShimmerLabel = TextView(this).apply {
+            text = String.format(Locale.US, "AI Shimmer / Tail: %d%%", (fxShimmer * 100).toInt())
+            setPadding(0, pad / 3, 0, 0)
+        }
+        val fxShimmerSeek = SeekBar(this).apply {
+            max = 100
+            progress = (fxShimmer * 100).toInt().coerceIn(0, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    fxShimmer = p / 100.0f
+                    fxShimmerLabel.text = String.format(Locale.US, "AI Shimmer / Tail: %d%%", p)
+                    prefs.edit().putFloat("fx_shimmer", fxShimmer).apply()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        settingsLayout.addView(fxShimmerLabel)
+        settingsLayout.addView(fxShimmerSeek)
+
+
         // 5. Switches
         val normalizeSwitch = Switch(this).apply {
             text = "Custom text normalizer ($, %, Dr.)"
@@ -261,6 +305,8 @@ class MainActivity : AppCompatActivity() {
                 normalizeSwitch.isChecked = true
                 prewarmSwitch.isChecked = true
                 benchSwitch.isChecked = true
+                fxMixSeek.progress = 0
+                fxShimmerSeek.progress = 50
                 prefs.edit()
                     .putString("model", "v3")
                     .putString("chunk_mode", "adaptive")
@@ -270,6 +316,8 @@ class MainActivity : AppCompatActivity() {
                     .putBoolean("use_normalizer", true)
                     .putBoolean("prewarm", true)
                     .putBoolean("bench_enabled", true)
+                    .putFloat("fx_mix", 0.0f)
+                    .putFloat("fx_shimmer", 0.5f)
                     .apply()
             }
         }
