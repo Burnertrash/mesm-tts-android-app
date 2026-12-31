@@ -18,6 +18,7 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.util.Locale
 
@@ -77,7 +78,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(benchmarkView)
 
-        val sampleText = "Dr. Smith paid \$42.50 for 3 items. That is 100% offline speech synthesis!"
+        val sampleText = "Believe it or not, there's not really any voice effects on it. It's just reverb."
         val inputBox = EditText(this).apply {
             setText(sampleText)
             maxLines = 3
@@ -104,12 +105,26 @@ class MainActivity : AppCompatActivity() {
         }
         val btnStop = Button(this).apply {
             text = "Stop"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f)
             setOnClickListener { tts?.stop() }
+        }
+        val btnSaveWav = Button(this).apply {
+            text = "Save WAV"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                MesmTtsService.saveLastWavToDownloads(this@MainActivity)
+                    .onSuccess { path ->
+                        Toast.makeText(this@MainActivity, "Saved: $path", Toast.LENGTH_LONG).show()
+                    }
+                    .onFailure { err ->
+                        Toast.makeText(this@MainActivity, err.message ?: "Save failed", Toast.LENGTH_SHORT).show()
+                    }
+            }
         }
         btnRow.addView(btnSpeak)
         btnRow.addView(btnSpeak5x)
         btnRow.addView(btnStop)
+        btnRow.addView(btnSaveWav)
         root.addView(btnRow)
 
         // --- SCROLLABLE SETTINGS BELOW ---
@@ -222,7 +237,7 @@ class MainActivity : AppCompatActivity() {
         settingsLayout.addView(pitchLabel)
         settingsLayout.addView(pitchSeek)
 
-        // --- Stereo Reverb Controls (4 Sliders) ---
+        // --- Hybrid Stereo Voice FX Controls (5 Sliders) ---
         fun addFxSlider(title: String, prefKey: String, defaultVal: Float): Pair<SeekBar, TextView> {
             var current = prefs.getFloat(prefKey, defaultVal)
             val label = TextView(this).apply {
@@ -247,11 +262,11 @@ class MainActivity : AppCompatActivity() {
             return Pair(seek, label)
         }
 
-        val (mixSeek, _) = addFxSlider("Stereo Reverb Mix", "fx_mix", 0.35f)
-        val (roomSeek, _) = addFxSlider("Room Size (Early Slap)", "fx_room", 0.25f)
+        val (mixSeek, _) = addFxSlider("Stereo FX Mix (0% = Dry)", "fx_mix", 0.45f)
+        val (slapSeek, _) = addFxSlider("Double Voice (Stereo Slapback)", "fx_slap", 0.50f)
+        val (metallicSeek, _) = addFxSlider("Metallic Sheen (Resonator)", "fx_metallic", 0.55f)
         val (decaySeek, _) = addFxSlider("Decay Tail Length", "fx_decay", 0.35f)
-        val (toneSeek, _) = addFxSlider("Reflection Brightness", "fx_tone", 0.75f)
-
+        val (airSeek, _) = addFxSlider("High-Freq Air (Shimmer)", "fx_air", 0.80f)
 
         // 5. Switches
         val normalizeSwitch = Switch(this).apply {
@@ -275,11 +290,31 @@ class MainActivity : AppCompatActivity() {
         }
         settingsLayout.addView(benchSwitch)
 
-        // 6. Bottom Utility Row (Reset + TTS Settings side-by-side)
+        // 6. Bottom Utility Row (MOTHERv3 FX + Reset + TTS Settings side-by-side)
         val utilRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, pad / 2, 0, 0)
         }
+
+        val btnMotherPreset = Button(this).apply {
+            text = "MOTHERv3 FX"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                mixSeek.progress = 48
+                slapSeek.progress = 52
+                metallicSeek.progress = 58
+                decaySeek.progress = 38
+                airSeek.progress = 85
+                prefs.edit()
+                    .putFloat("fx_mix", 0.48f)
+                    .putFloat("fx_slap", 0.52f)
+                    .putFloat("fx_metallic", 0.58f)
+                    .putFloat("fx_decay", 0.38f)
+                    .putFloat("fx_air", 0.85f)
+                    .apply()
+            }
+        }
+
         val btnReset = Button(this).apply {
             text = "Reset Defaults"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -293,9 +328,10 @@ class MainActivity : AppCompatActivity() {
                 prewarmSwitch.isChecked = true
                 benchSwitch.isChecked = true
                 mixSeek.progress = 0
-                roomSeek.progress = 25
+                slapSeek.progress = 50
+                metallicSeek.progress = 55
                 decaySeek.progress = 35
-                toneSeek.progress = 75
+                airSeek.progress = 80
                 prefs.edit()
                     .putString("model", "v3")
                     .putString("chunk_mode", "adaptive")
@@ -306,35 +342,21 @@ class MainActivity : AppCompatActivity() {
                     .putBoolean("prewarm", true)
                     .putBoolean("bench_enabled", true)
                     .putFloat("fx_mix", 0.0f)
-                    .putFloat("fx_shimmer", 0.5f)
+                    .putFloat("fx_slap", 0.50f)
+                    .putFloat("fx_metallic", 0.55f)
+                    .putFloat("fx_decay", 0.35f)
+                    .putFloat("fx_air", 0.80f)
                     .apply()
             }
         }
 
-        val btnMotherPreset = Button(this).apply {
-            text = "MOTHERv3 FX"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                mixSeek.progress = 42
-                roomSeek.progress = 24
-                decaySeek.progress = 32
-                toneSeek.progress = 82
-                prefs.edit()
-                    .putFloat("fx_mix", 0.42f)
-                    .putFloat("fx_room", 0.24f)
-                    .putFloat("fx_decay", 0.32f)
-                    .putFloat("fx_tone", 0.82f)
-                    .apply()
-            }
-        }
-        utilRow.addView(btnMotherPreset)
-
-        
         val btnSysSettings = Button(this).apply {
-            text = "Android TTS Settings"
+            text = "TTS Settings"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
         }
+
+        utilRow.addView(btnMotherPreset)
         utilRow.addView(btnReset)
         utilRow.addView(btnSysSettings)
         settingsLayout.addView(utilRow)
