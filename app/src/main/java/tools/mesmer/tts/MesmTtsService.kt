@@ -166,6 +166,7 @@ class MesmTtsService : TextToSpeechService() {
 
         val prefs = getSharedPreferences("mesm_prefs", MODE_PRIVATE)
         val model = prefs.getString("model", "v3") ?: "v3"
+        val chunkMode = prefs.getString("chunk_mode", "adaptive") ?: "adaptive"
         val coreMode = prefs.getString("core_mode", "big") ?: "big"
         val speedScale = prefs.getFloat("speed_scale", 1.0f)
         val pitchScale = prefs.getFloat("pitch_scale", 1.0f)
@@ -186,7 +187,7 @@ class MesmTtsService : TextToSpeechService() {
         mainHandler.post {
             applyCoreMode(coreMode)
             webView?.evaluateJavascript(
-                "window.synthesize($escapedText, $finalSpeed, $finalPitch, '$model', $benchEnabled, $useNormalizer)",
+                "window.synthesize($escapedText, $finalSpeed, $finalPitch, '$model', $benchEnabled, $useNormalizer, '$chunkMode')",
                 null
             )
         }
