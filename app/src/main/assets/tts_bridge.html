@@ -1,105 +1,126 @@
 <!DOCTYPE html>
 <html>
-<head>
-  <meta charset="utf-8">
-  <title>Mesm TTS Engine Bridge</title>
-</head>
+<head><meta charset="utf-8"></head>
 <body>
-<script>
+<script type="module">
+  const loaders = {};
   let tts = null;
-  let currentModel = "";
+  let currentModel = null;
   let currentJobId = 0;
 
+  const BYTE_CHARS = Array.from({ length: 256 }, (_, i) => String.fromCharCode(i));
+
   // --- 1. TEXT NORMALIZATION ---
-  function normalizeText(text) {
-    if (!text) return "";
-    let s = text
+  const ONES = ["","one","two","three","four","five","six","seven","eight","nine",
+                "ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen",
+                "seventeen","eighteen","nineteen"];
+  const TENS = ["","","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"];
+
+  function numToWords(n) {
+    n = Math.floor(Math.abs(n));
+    if (n === 0) return "zero";
+    if (n < 20) return ONES[n];
+    if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? " " + ONES[n % 10] : "");
+    if (n < 1000) return ONES[Math.floor(n / 100)] + " hundred" + (n % 100 ? " " + numToWords(n % 100) : "");
+    if (n < 1000000) return numToWords(Math.floor(n / 1000)) + " thousand" + (n % 1000 ? " " + numToWords(n % 1000) : "");
+    if (n < 1000000000) return numToWords(Math.floor(n / 1000000)) + " million" + (n % 1000000 ? " " + numToWords(n % 1000000) : "");
+    return n.toString().split("").map(d => ONES[+d] || "zero").join(" ");
+  }
+
+  function normalizeText(raw) {
+    let t = raw
       .replace(/[\u2018\u2019]/g, "'")
       .replace(/[\u201C\u201D]/g, '"')
-      .replace(/[\u2013\u2014]/g, ", ")
       .replace(/\s+/g, " ")
       .trim();
 
-    // Expand common abbreviations
-    const abbr = [
-      [/\bMr\./gi, "Mister"],
-      [/\bMrs\./gi, "Missus"],
-      [/\bMs\./gi, "Miss"],
-      [/\bDr\./gi, "Doctor"],
-      [/\bProf\./gi, "Professor"],
-      [/\bSt\./gi, "Saint"],
-      [/\bvs\./gi, "versus"],
-      [/\betc\./gi, "et cetera"],
-      [/\be\.g\./gi, "for example"],
-      [/\bi\.e\./gi, "that is"]
-    ];
-    for (const [re, rep] of abbr) {
-      s = s.replace(re, rep);
+    const abbr = {
+      "Mr.": "Mister", "Mrs.": "Missus", "Ms.": "Miss", "Dr.": "Doctor",
+      "Prof.": "Professor", "St.": "Saint", "vs.": "versus", "etc.": "etcetera",
+      "e.g.": "for example", "i.e.": "that is"
+    };
+    for (const [k, v] of Object.entries(abbr)) {
+      t = t.replace(new RegExp("\\b" + k.replace(".", "\\."), "g"), v);
     }
 
-    // Basic currency & percentage expansion
-    s = s.replace(/\$(\d+(?:\.\d+)?)/g, (_, num) => {
-      const parts = num.split(".");
-      if (parts.length === 2 && parseInt(parts[1], 10) > 0) {
-        return `${parts[0]} dollars and ${parts[1]} cents`;
+    t = t.replace(/\$(\d+)(?:\.(\d{1,2}))?/g, (_, d, c) => {
+      let out = numToWords(parseInt(d, 10)) + (d === "1" ? " dollar" : " dollars");
+      if (c && parseInt(c, 10) > 0) {
+        const cents = parseInt(c.padEnd(2, "0"), 10);
+        out += " and " + numToWords(cents) + (cents === 1 ? " cent" : " cents");
       }
-      return `${parts[0]} dollars`;
+      return out;
     });
-    s = s.replace(/(\d+(?:\.\d+)?)%/g, "$1 percent");
 
-    return s;
+    t = t.replace(/(\d+(?:\.\d+)?)%/g, "$1 percent");
+    t = t.replace(/&/g, " and ").replace(/@/g, " at ").replace(/\+/g, " plus ");
+
+    t = t.replace(/\b(\d+)\.(\d+)\b/g, (_, a, b) => {
+      const frac = b.split("").map(d => d === "0" ? "zero" : ONES[+d]).join(" ");
+      return numToWords(parseInt(a, 10)) + " point " + frac;
+    });
+
+    t = t.replace(/\b\d{1,9}\b/g, (m) => numToWords(parseInt(m, 10)));
+    return t.replace(/\s+/g, " ").trim();
   }
 
-  // --- 2. SENTENCE / CLAUSE CHUNKING ---
-  function splitChunks(text, isV59, mode) {
-    if (!text) return [];
-    if (mode === "single") return [text];
-
-    const maxLen = isV59 ? 140 : 180;
-    const rawSentences = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
-    const chunks = [];
-
-    for (let sent of rawSentences) {
-      sent = sent.trim();
-      if (!sent) continue;
-
-      if (mode === "sentence" || sent.length <= maxLen) {
-        chunks.push(sent);
-        continue;
-      }
-
-      // Adaptive split on commas/semicolons for long sentences
-      const parts = sent.split(/(?<=[,;:])\s+/);
-      let buf = "";
-      for (const p of parts) {
-        if ((buf + " " + p).trim().length <= maxLen) {
-          buf = (buf ? buf + " " : "") + p;
-        } else {
-          if (buf) chunks.push(buf.trim());
-          buf = p;
-        }
-      }
-      if (buf) chunks.push(buf.trim());
+  // --- 2. CONFIGURABLE CHUNKER ---
+  function splitChunks(text, isV5, chunkMode) {
+    const parts = text.match(/[^.!?]+[.!?]+[\])'"`]*|.+$/g) || [text];
+    if (chunkMode === "sentence") {
+      return parts.map(s => s.trim()).filter(Boolean);
     }
+    if (chunkMode === "single") {
+      if (isV5 || text.length <= 450) return [text];
+      // Safety split at 450 chars for v3/v4/v2g+ so they don't exceed 512 phonemes
+      chunkMode = "adaptive";
+    }
+    const chunks = [];
+    let buf = "";
+    for (const raw of parts) {
+      const s = raw.trim();
+      if (!s) continue;
+      const limit = chunks.length === 0 ? 90 : (isV5 ? 1200 : 300);
+      if (buf && (buf.length + s.length + 1) > limit) {
+        chunks.push(buf);
+        buf = s;
+      } else {
+        buf = buf ? (buf + " " + s) : s;
+      }
+    }
+    if (buf) chunks.push(buf);
     return chunks;
   }
 
-  // --- 3A. LINEAR RESAMPLING PITCH SHIFT ---
+  // --- 3A. PITCH RESAMPLER ---
   function applyPitchShift(samples, pitch) {
-    if (Math.abs(pitch - 1.0) < 0.01 || samples.length < 2) {
-      return samples;
-    }
-    const outLen = Math.max(1, Math.floor(samples.length / pitch));
-    const out = new Float32Array(outLen);
-    for (let i = 0; i < outLen; i++) {
+    if (Math.abs(pitch - 1.0) < 0.02) return samples;
+    const newLen = Math.floor(samples.length / pitch);
+    const out = new Float32Array(newLen);
+    for (let i = 0; i < newLen; i++) {
       const pos = i * pitch;
       const idx = Math.floor(pos);
       const frac = pos - idx;
       const s0 = samples[idx] || 0;
-      const s1 = samples[idx + 1] !== undefined ? samples[idx + 1] : s0;
+      const s1 = samples[idx + 1] || s0;
       out[i] = s0 + frac * (s1 - s0);
     }
     return out;
+  }
+
+  function sendChunk(float32Audio) {
+    const len = float32Audio.length;
+    const pcm16 = new Int16Array(len);
+    for (let i = 0; i < len; i++) {
+      const s = float32Audio[i];
+      pcm16[i] = s <= -1 ? -32768 : (s >= 1 ? 32767 : (s < 0 ? s * 32768 : s * 32767));
+    }
+    const bytes = new Uint8Array(pcm16.buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += BYTE_CHARS[bytes[i]];
+    }
+    AndroidBridge.onAudioChunk(btoa(binary));
   }
 
   // --- 3B. HYBRID STEREO FX ENGINE (SLAPBACK DOUBLE + METALLIC RESONATOR + AIR + TAIL) ---
@@ -124,7 +145,7 @@
 
     const rateScale = sampleRate / 24000;
 
-    // Slapback buffer up to ~120ms for wide stereo double-voice
+    // Slapback buffer up to ~125ms for wide stereo double-voice
     fxState.slapBuf = new Float32Array(Math.max(2048, Math.round(3000 * rateScale)));
     fxState.slapIdx = 0;
 
@@ -188,16 +209,15 @@
 
     const sBuf = fxState.slapBuf;
     const sLen = sBuf.length;
-    const rateScale = sampleRate / 24000;
 
-    // Asymmetric stereo slapback: ~46ms Left, ~64ms Right (scales slightly with slapAmt)
-    const slapOffsetMs = 36 + slapAmt * 38; // 36ms to 74ms
+    // Asymmetric stereo slapback: ~36-74ms Left, +18ms Right
+    const slapOffsetMs = 36 + slapAmt * 38;
     const tapSlapL = Math.min(sLen - 1, Math.round((slapOffsetMs * 0.001) * sampleRate));
     const tapSlapR = Math.min(sLen - 1, Math.round(((slapOffsetMs + 18) * 0.001) * sampleRate));
 
     // Metallic resonator & tail feedback
     const feedback = Math.min(0.84, 0.38 + metallicAmt * 0.24 + decayAmt * 0.22);
-    // Keep damping low so reflections stay bright and crisp
+    // Low damping keeps reflections bright and crisp when Air is high
     const damp = Math.max(0.08, 0.45 - airAmt * 0.32);
 
     for (let i = 0; i < len; i++) {
@@ -277,45 +297,36 @@
     return stereoOut;
   }
 
-  // --- 4. STREAMING CHUNK ENCODER (PCM16 -> BASE64) ---
-  function sendChunk(floatSamples) {
-    const int16 = new Int16Array(floatSamples.length);
-    for (let i = 0; i < floatSamples.length; i++) {
-      const s = Math.max(-1, Math.min(1, floatSamples[i]));
-      int16[i] = s < 0 ? s * 32768 : s * 32767;
-    }
-    const bytes = new Uint8Array(int16.buffer);
-    let binary = "";
-    const step = 0x8000;
-    for (let i = 0; i < bytes.length; i += step) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
-    }
-    AndroidBridge.onAudioChunk(btoa(binary));
-  }
-
-  // --- 5. ENGINE INIT & SYNTHESIS ---
+  // --- 4. ENGINE INIT & PREWARM ---
   window.initEngine = async (modelName) => {
     try {
-      if (tts && currentModel === modelName) {
-        AndroidBridge.onReady(tts.sampleRate || 24000);
-        return;
+      const isV5 = modelName.startsWith("v59");
+      const engineKey = isV5 ? "v5" : "v3";
+      if (!loaders[engineKey]) {
+        AndroidBridge.onLog("Importing " + engineKey + " engine...");
+        const mod = await import(`/assets/paradee/${engineKey}/paradee.mjs`);
+        loaders[engineKey] = mod.loadParadee;
       }
-      const baseUrl = "https://androidplatform.net";
-      const mod = await import(baseUrl + "mesm_tts.js");
-      const CreateTTS = mod.default || mod.MesmTTS || mod.createTTS;
+      if (tts && currentModel === modelName) return;
 
-      const modelFile = modelName.startsWith("v59") ? "mesm_v59.bin" : "mesm_v3.bin";
-      tts = await CreateTTS({
-        modelUrl: baseUrl + modelFile,
-        wasmUrl: baseUrl + "mesm_wasm.wasm"
-      });
+      const t0 = performance.now();
+      AndroidBridge.onLog("Loading offline model: " + modelName + "...");
       currentModel = modelName;
-      AndroidBridge.onReady(tts.sampleRate || 24000);
+      tts = await loaders[engineKey]({ model: modelName });
+      await tts.synth("Hi.");
+      const loadMs = Math.round(performance.now() - t0);
+      AndroidBridge.onReady(tts.sampleRate || 24000, loadMs);
+      AndroidBridge.onLog("Prewarmed " + modelName + " in " + loadMs + " ms");
     } catch (e) {
       AndroidBridge.onError("Init error: " + (e?.stack || e.toString()));
     }
   };
 
+  window.cancelSynthesis = () => {
+    currentJobId++;
+  };
+
+  // --- 5. ADAPTIVE SYNTHESIS WITH TWO-STAGE BENCHMARK ---
   window.synthesize = async (
     rawText, speed, pitch, modelName, measureBench,
     useNormalizer = true, chunkMode = "adaptive",
@@ -400,6 +411,12 @@
       }
     }
   };
+
+  window.addEventListener("error", (ev) => {
+    AndroidBridge.onError("Window error: " + ev.message);
+  });
+
+  AndroidBridge.onPageLoaded();
 </script>
 </body>
 </html>
