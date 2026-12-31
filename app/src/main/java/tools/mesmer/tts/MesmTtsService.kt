@@ -152,8 +152,9 @@ class MesmTtsService : TextToSpeechService() {
     override fun onSynthesizeText(request: SynthesisRequest?, callback: SynthesisCallback?) {
         if (request == null || callback == null) return
         val text = request.charSequenceText?.toString()?.trim() ?: ""
+         // In onSynthesizeText() when text.isEmpty():
         if (text.isEmpty()) {
-            callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
+            callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 2)
             callback.done()
             return
         }
@@ -183,7 +184,7 @@ class MesmTtsService : TextToSpeechService() {
         val queue = LinkedBlockingQueue<ByteArray>()
         audioQueue = queue
         activeCallback = callback
-        callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
+        callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 2)
         synthesisLatch = CountDownLatch(1)
 
         val escapedText = JSONObject.quote(text)
