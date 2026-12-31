@@ -222,48 +222,35 @@ class MainActivity : AppCompatActivity() {
         settingsLayout.addView(pitchLabel)
         settingsLayout.addView(pitchSeek)
 
-            // --- Ethereal AI Reverb (Mix & Shimmer) ---
-        var fxMix = prefs.getFloat("fx_mix", 0.0f)
-        val fxMixLabel = TextView(this).apply {
-            text = String.format(Locale.US, "AI Reverb Mix: %d%%", (fxMix * 100).toInt())
-            setPadding(0, pad / 3, 0, 0)
+        // --- Stereo Reverb Controls (4 Sliders) ---
+        fun addFxSlider(title: String, prefKey: String, defaultVal: Float): Pair<SeekBar, TextView> {
+            var current = prefs.getFloat(prefKey, defaultVal)
+            val label = TextView(this).apply {
+                text = String.format(Locale.US, "%s: %d%%", title, (current * 100).toInt())
+                setPadding(0, pad / 3, 0, 0)
+            }
+            val seek = SeekBar(this).apply {
+                max = 100
+                progress = (current * 100).toInt().coerceIn(0, 100)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                        current = p / 100.0f
+                        label.text = String.format(Locale.US, "%s: %d%%", title, p)
+                        prefs.edit().putFloat(prefKey, current).apply()
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
+                })
+            }
+            settingsLayout.addView(label)
+            settingsLayout.addView(seek)
+            return Pair(seek, label)
         }
-        val fxMixSeek = SeekBar(this).apply {
-            max = 100
-            progress = (fxMix * 100).toInt().coerceIn(0, 100)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    fxMix = p / 100.0f
-                    fxMixLabel.text = String.format(Locale.US, "AI Reverb Mix: %d%%", p)
-                    prefs.edit().putFloat("fx_mix", fxMix).apply()
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        settingsLayout.addView(fxMixLabel)
-        settingsLayout.addView(fxMixSeek)
 
-        var fxShimmer = prefs.getFloat("fx_shimmer", 0.5f)
-        val fxShimmerLabel = TextView(this).apply {
-            text = String.format(Locale.US, "AI Shimmer / Tail: %d%%", (fxShimmer * 100).toInt())
-            setPadding(0, pad / 3, 0, 0)
-        }
-        val fxShimmerSeek = SeekBar(this).apply {
-            max = 100
-            progress = (fxShimmer * 100).toInt().coerceIn(0, 100)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    fxShimmer = p / 100.0f
-                    fxShimmerLabel.text = String.format(Locale.US, "AI Shimmer / Tail: %d%%", p)
-                    prefs.edit().putFloat("fx_shimmer", fxShimmer).apply()
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        settingsLayout.addView(fxShimmerLabel)
-        settingsLayout.addView(fxShimmerSeek)
+        val (mixSeek, _) = addFxSlider("Stereo Reverb Mix", "fx_mix", 0.35f)
+        val (roomSeek, _) = addFxSlider("Room Size (Early Slap)", "fx_room", 0.25f)
+        val (decaySeek, _) = addFxSlider("Decay Tail Length", "fx_decay", 0.35f)
+        val (toneSeek, _) = addFxSlider("Reflection Brightness", "fx_tone", 0.75f)
 
 
         // 5. Switches
@@ -305,8 +292,10 @@ class MainActivity : AppCompatActivity() {
                 normalizeSwitch.isChecked = true
                 prewarmSwitch.isChecked = true
                 benchSwitch.isChecked = true
-                fxMixSeek.progress = 0
-                fxShimmerSeek.progress = 50
+                mixSeek.progress = 0
+                roomSeek.progress = 25
+                decaySeek.progress = 35
+                toneSeek.progress = 75
                 prefs.edit()
                     .putString("model", "v3")
                     .putString("chunk_mode", "adaptive")
@@ -321,6 +310,26 @@ class MainActivity : AppCompatActivity() {
                     .apply()
             }
         }
+
+        val btnMotherPreset = Button(this).apply {
+            text = "MOTHERv3 FX"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                mixSeek.progress = 42
+                roomSeek.progress = 24
+                decaySeek.progress = 32
+                toneSeek.progress = 82
+                prefs.edit()
+                    .putFloat("fx_mix", 0.42f)
+                    .putFloat("fx_room", 0.24f)
+                    .putFloat("fx_decay", 0.32f)
+                    .putFloat("fx_tone", 0.82f)
+                    .apply()
+            }
+        }
+        utilRow.addView(btnMotherPreset)
+
+        
         val btnSysSettings = Button(this).apply {
             text = "Android TTS Settings"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
