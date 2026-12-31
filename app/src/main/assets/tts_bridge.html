@@ -123,97 +123,156 @@
     AndroidBridge.onAudioChunk(btoa(binary));
   }
 
-  // --- 3B. ETHEREAL AI REVERB & MICRO-CHORUS DSP (MOTHERv3-STYLE) ---
+  // --- 3B. TRUE STEREO MOTHERv3-STYLE BOOTH/CHAMBER REVERB ---
   const fxState = {
     rate: 0,
-    combs: [],
-    allpasses: [],
-    chorusBuf: null,
-    chorusIdx: 0,
-    lfoPhase: 0
+    roomKey: -1,
+    earlyBuf: null,
+    earlyIdx: 0,
+    combsL: [],
+    combsR: [],
+    apL: [],
+    apR: [],
+    hpPrevIn: 0,
+    hpPrevOut: 0
   };
 
-  function initFxBuffers(sampleRate) {
-    if (fxState.rate === sampleRate && fxState.combs.length) return;
+  function initFxBuffers(sampleRate, roomSize) {
+    const roomKey = Math.round(roomSize * 100);
+    if (fxState.rate === sampleRate && fxState.roomKey === roomKey) return;
     fxState.rate = sampleRate;
-    const scale = sampleRate / 24000;
-    // Prime-ish delay lengths for metallic/ethereal AI chamber shimmer
-    const combLens = [557, 617, 677, 739].map(n => Math.round(n * scale));
-    const apLens = [113, 167].map(n => Math.round(n * scale));
+    fxState.roomKey = roomKey;
 
-    fxState.combs = combLens.map(len => ({
-      buf: new Float32Array(len),
+    const scale = (sampleRate / 24000) * (0.55 + roomSize * 1.15);
+    // Distinct prime delay lengths for L and R create wide stereo imaging in headphones
+    const baseCombsL = [419, 487, 563, 641];
+    const baseCombsR = [443, 509, 587, 661];
+    const baseApL = [89, 137];
+    const baseApR = [97, 149];
+
+    fxState.earlyBuf = new Float32Array(Math.max(2048, Math.round(2400 * scale)));
+    fxState.earlyIdx = 0;
+
+    fxState.combsL = baseCombsL.map(n => ({
+      buf: new Float32Array(Math.max(32, Math.round(n * scale))),
       idx: 0,
-      filterStore: 0
+      store: 0
     }));
-    fxState.allpasses = apLens.map(len => ({
-      buf: new Float32Array(len),
+    fxState.combsR = baseCombsR.map(n => ({
+      buf: new Float32Array(Math.max(32, Math.round(n * scale))),
+      idx: 0,
+      store: 0
+    }));
+    fxState.apL = baseApL.map(n => ({
+      buf: new Float32Array(Math.max(16, Math.round(n * scale))),
       idx: 0
     }));
-    fxState.chorusBuf = new Float32Array(Math.round(1200 * scale));
-    fxState.chorusIdx = 0;
-    fxState.lfoPhase = 0;
+    fxState.apR = baseApR.map(n => ({
+      buf: new Float32Array(Math.max(16, Math.round(n * scale))),
+      idx: 0
+    }));
+    fxState.hpPrevIn = 0;
+    fxState.hpPrevOut = 0;
   }
 
-  function applyEtherFx(samples, sampleRate, wetMix, shimmer) {
-    if (wetMix <= 0.01) return samples;
-    initFxBuffers(sampleRate);
-
+  // Returns interleaved Stereo Float32Array [L0, R0, L1, R1, ...]
+  function applyStereoReverb(samples, sampleRate, wetMix, roomSize, decay, tone) {
     const len = samples.length;
-    const out = new Float32Array(len);
-    const feedback = 0.68 + (shimmer * 0.16); // Decay tail length (0.68 to 0.84)
-    const damp = 0.22;                        // Bright high-frequency sheen
-    const cBuf = fxState.chorusBuf;
-    const cLen = cBuf.length;
-    const baseDelay = Math.round(14 * (sampleRate / 24000)); // ~14ms micro-doubler
-    const modDepth = Math.round(3.5 * (sampleRate / 24000));
-    const lfoInc = (2 * Math.PI * 1.4) / sampleRate;
+    const stereoOut = new Float32Array(len * 2);
+
+    if (wetMix <= 0.01) {
+      for (let i = 0; i < len; i++) {
+        stereoOut[i * 2] = samples[i];
+        stereoOut[i * 2 + 1] = samples[i];
+      }
+      return stereoOut;
+    }
+
+    initFxBuffers(sampleRate, roomSize);
+
+    // Feedback controls how fast the tail dies (0.45 = tight booth, 0.82 = long hall)
+    const feedback = 0.45 + decay * 0.37;
+    // High tone = crisp bright reflections; low tone = darker/warmer room
+    const damp = 0.65 - tone * 0.55;
+
+    const eBuf = fxState.earlyBuf;
+    const eLen = eBuf.length;
+    const rateScale = (sampleRate / 24000) * (0.65 + roomSize * 0.9);
+    // Stereo early reflection taps (~18ms, 29ms, 41ms) for immediate spatial pop
+    const tapL1 = Math.min(eLen - 1, Math.round(430 * rateScale));
+    const tapL2 = Math.min(eLen - 1, Math.round(790 * rateScale));
+    const tapR1 = Math.min(eLen - 1, Math.round(540 * rateScale));
+    const tapR2 = Math.min(eLen - 1, Math.round(920 * rateScale));
 
     for (let i = 0; i < len; i++) {
       const dry = samples[i];
 
-      // 1. Subtle modulated micro-delay for synthetic/ethereal doubling
-      cBuf[fxState.chorusIdx] = dry;
-      const modOffset = baseDelay + Math.sin(fxState.lfoPhase) * modDepth;
-      fxState.lfoPhase += lfoInc;
-      let readPos = fxState.chorusIdx - modOffset;
-      if (readPos < 0) readPos += cLen;
-      const r0 = Math.floor(readPos);
-      const r1 = (r0 + 1) % cLen;
-      const frac = readPos - r0;
-      const doubled = cBuf[r0] + frac * (cBuf[r1] - cBuf[r0]);
-      fxState.chorusIdx = (fxState.chorusIdx + 1) % cLen;
+      // High-pass filter (~180Hz) on reverb send so bass doesn't get muddy
+      const hp = dry - fxState.hpPrevIn + 0.95 * fxState.hpPrevOut;
+      fxState.hpPrevIn = dry;
+      fxState.hpPrevOut = hp;
 
-      const fxIn = dry * 0.75 + doubled * (0.25 + shimmer * 0.25);
+      // Early stereo reflections (gives the crisp metallic/booth slap)
+      eBuf[fxState.earlyIdx] = hp;
+      const eL = (eBuf[(fxState.earlyIdx - tapL1 + eLen) % eLen] * 0.65 +
+                  eBuf[(fxState.earlyIdx - tapL2 + eLen) % eLen] * 0.35);
+      const eR = (eBuf[(fxState.earlyIdx - tapR1 + eLen) % eLen] * 0.65 +
+                  eBuf[(fxState.earlyIdx - tapR2 + eLen) % eLen] * 0.35);
+      fxState.earlyIdx = (fxState.earlyIdx + 1) % eLen;
 
-      // 2. Parallel comb filters (chamber resonance)
-      let verb = 0;
-      for (let c = 0; c < fxState.combs.length; c++) {
-        const comb = fxState.combs[c];
-        const y = comb.buf[comb.idx];
-        comb.filterStore = y * (1 - damp) + comb.filterStore * damp;
-        comb.buf[comb.idx] = fxIn + comb.filterStore * feedback;
-        comb.idx = (comb.idx + 1) % comb.buf.length;
-        verb += y;
+      // Late tank Left & Right
+      let tailL = 0;
+      let tailR = 0;
+      for (let c = 0; c < 4; c++) {
+        const cL = fxState.combsL[c];
+        const yL = cL.buf[cL.idx];
+        cL.store = yL * (1 - damp) + cL.store * damp;
+        cL.buf[cL.idx] = hp + cL.store * feedback;
+        cL.idx = (cL.idx + 1) % cL.buf.length;
+        tailL += yL;
+
+        const cR = fxState.combsR[c];
+        const yR = cR.buf[cR.idx];
+        cR.store = yR * (1 - damp) + cR.store * damp;
+        cR.buf[cR.idx] = hp + cR.store * feedback;
+        cR.idx = (cR.idx + 1) % cR.buf.length;
+        tailR += yR;
       }
-      verb *= 0.25;
+      tailL *= 0.25;
+      tailR *= 0.25;
 
-      // 3. Series all-pass filters (diffusion)
-      for (let a = 0; a < fxState.allpasses.length; a++) {
-        const ap = fxState.allpasses[a];
-        const bufOut = ap.buf[ap.idx];
-        const v = verb + bufOut * 0.5;
-        ap.buf[ap.idx] = v;
-        ap.idx = (ap.idx + 1) % ap.buf.length;
-        verb = bufOut - v * 0.5;
+      // All-pass diffusion
+      for (let a = 0; a < 2; a++) {
+        const aL = fxState.apL[a];
+        const bL = aL.buf[aL.idx];
+        const vL = tailL + bL * 0.5;
+        aL.buf[aL.idx] = vL;
+        aL.idx = (aL.idx + 1) % aL.buf.length;
+        tailL = bL - vL * 0.5;
+
+        const aR = fxState.apR[a];
+        const bR = aR.buf[aR.idx];
+        const vR = tailR + bR * 0.5;
+        aR.buf[aR.idx] = vR;
+        aR.idx = (aR.idx + 1) % aR.buf.length;
+        tailR = bR - vR * 0.5;
       }
 
-      // Blend dry voice with ethereal shimmer + reverb
-      const mixed = dry * (1 - wetMix * 0.35) + (doubled * 0.35 + verb * 0.85) * wetMix;
-      out[i] = Math.max(-1, Math.min(1, mixed));
+      // Combine early slap + diffused stereo tail; keep dry voice strong in center
+      const wetL = eL * 0.55 + tailL * 0.75;
+      const wetR = eR * 0.55 + tailR * 0.75;
+      const dryGain = 1.0 - wetMix * 0.22;
+
+      const outL = dry * dryGain + wetL * wetMix * 1.15;
+      const outR = dry * dryGain + wetR * wetMix * 1.15;
+
+      stereoOut[i * 2] = Math.max(-1, Math.min(1, outL));
+      stereoOut[i * 2 + 1] = Math.max(-1, Math.min(1, outR));
     }
-    return out;
+
+    return stereoOut;
   }
+
 
   // --- 4. ENGINE INIT & PREWARM ---
   window.initEngine = async (modelName) => {
@@ -248,7 +307,7 @@
   window.synthesize = async (
     rawText, speed, pitch, modelName, measureBench,
     useNormalizer = true, chunkMode = "adaptive",
-    fxMix = 0.0, fxShimmer = 0.5
+    fxMix = 0.35, fxRoom = 0.25, fxDecay = 0.35, fxTone = 0.75
   ) => {
     const jobId = ++currentJobId;
     try {
@@ -257,8 +316,7 @@
       }
       if (!tts || jobId !== currentJobId) return;
 
-      fxState.rate = 0; // Reset reverb tail cleanly for each new speech request
-
+      fxState.roomKey = -1; // Clear buffers cleanly at start of utterance
 
       const processedText = useNormalizer
         ? normalizeText(rawText)
@@ -273,7 +331,7 @@
       const tStart = performance.now();
       let firstAudioMs = -1;
       let totalComputeMs = 0;
-      let totalSamples = 0;
+      let totalFrames = 0;
 
       for (const chunkText of chunks) {
         if (jobId !== currentJobId) return;
@@ -284,16 +342,16 @@
         totalComputeMs += (performance.now() - s0);
         if (firstAudioMs < 0) firstAudioMs = Math.round(performance.now() - tStart);
 
-        let processed = applyPitchShift(audio, pitch);
-        processed = applyEtherFx(processed, sampleRate, fxMix, fxShimmer);
-        totalSamples += processed.length;
-        sendChunk(processed);
+        const pitched = applyPitchShift(audio, pitch);
+        const stereo = applyStereoReverb(pitched, sampleRate, fxMix, fxRoom, fxDecay, fxTone);
+        totalFrames += pitched.length;
+        sendChunk(stereo);
       }
 
       if (jobId === currentJobId) {
         if (measureBench && totalComputeMs > 0) {
           const pureWorkMs = Math.max(1, Math.round(totalComputeMs));
-          const audioSec = totalSamples / sampleRate;
+          const audioSec = totalFrames / sampleRate;
           const computeSec = totalComputeMs / 1000.0;
           const realtimeX = (audioSec / computeSec).toFixed(1);
           AndroidBridge.onBenchmark(
@@ -305,13 +363,13 @@
         }
         AndroidBridge.onDone();
       }
-
     } catch (e) {
       if (jobId === currentJobId) {
         AndroidBridge.onError("Synth error: " + (e?.stack || e.toString()));
       }
     }
   };
+
 
   window.addEventListener("error", (ev) => {
     AndroidBridge.onError("Window error: " + ev.message);
