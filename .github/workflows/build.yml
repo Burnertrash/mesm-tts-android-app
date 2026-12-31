@@ -26,7 +26,7 @@ jobs:
 
           bundles = [
               (host + "/paradee/v3/", "app/src/main/assets/paradee/v3", [
-                  "paradee.mjs", "models/v3.pdn", "models/v4.pdn", "frontend/us.plx2", "frontend/misaki.js"
+                  "paradee.mjs", "models/v3.pdn", "models/v4.pdn", "models/v2g_v3.pdn", "frontend/us.plx2", "frontend/misaki.js"
               ]),
               (host + "/paradee/v5/", "app/src/main/assets/paradee/v5", [
                   "paradee.mjs", "models/v59_hq.pdn5", "models/v59_turbo.pdn5"
