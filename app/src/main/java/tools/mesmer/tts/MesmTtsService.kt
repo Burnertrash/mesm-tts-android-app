@@ -172,6 +172,9 @@ class MesmTtsService : TextToSpeechService() {
         val pitchScale = prefs.getFloat("pitch_scale", 1.0f)
         val useNormalizer = prefs.getBoolean("use_normalizer", true)
         val benchEnabled = prefs.getBoolean("bench_enabled", true) && isAppForeground
+        val fxMix = prefs.getFloat("fx_mix", 0.0f)
+        val fxShimmer = prefs.getFloat("fx_shimmer", 0.5f)
+        
 
         val finalSpeed = ((request.speechRate / 100.0f) * speedScale).coerceIn(0.5f, 2.5f)
         val finalPitch = ((request.pitch / 100.0f) * pitchScale).coerceIn(0.6f, 1.6f)
@@ -187,7 +190,7 @@ class MesmTtsService : TextToSpeechService() {
         mainHandler.post {
             applyCoreMode(coreMode)
             webView?.evaluateJavascript(
-                "window.synthesize($escapedText, $finalSpeed, $finalPitch, '$model', $benchEnabled, $useNormalizer, '$chunkMode')",
+                "window.synthesize($escapedText, $finalSpeed, $finalPitch, '$model', $benchEnabled, $useNormalizer, '$chunkMode', $fxMix, $fxShimmer)",
                 null
             )
         }
