@@ -64,15 +64,22 @@
     return t.replace(/\s+/g, " ").trim();
   }
 
-  // --- 2. ADAPTIVE CHUNKER ---
-  function splitChunks(text, isV5) {
+  // --- 2. CONFIGURABLE CHUNKER ---
+  function splitChunks(text, isV5, chunkMode) {
     const parts = text.match(/[^.!?]+[.!?]+[\])'"`]*|.+$/g) || [text];
+    if (chunkMode === "sentence") {
+      return parts.map(s => s.trim()).filter(Boolean);
+    }
+    if (chunkMode === "single") {
+      if (isV5 || text.length <= 450) return [text];
+      // Safety split at 450 chars for v3/v4/v2g+ so they don't exceed 512 phonemes
+      chunkMode = "adaptive";
+    }
     const chunks = [];
     let buf = "";
     for (const raw of parts) {
       const s = raw.trim();
       if (!s) continue;
-      // Fast 1st sentence <=90 chars; then 1200 chars for v5.9 (uncapped) or 300 for v3/v4
       const limit = chunks.length === 0 ? 90 : (isV5 ? 1200 : 300);
       if (buf && (buf.length + s.length + 1) > limit) {
         chunks.push(buf);
@@ -146,7 +153,7 @@
   };
 
   // --- 5. ADAPTIVE SYNTHESIS WITH FULL BENCHMARK ---
-  window.synthesize = async (rawText, speed, pitch, modelName, measureBench, useNormalizer = true) => {
+  window.synthesize = async (rawText, speed, pitch, modelName, measureBench, useNormalizer = true, chunkMode = "adaptive") => {
     const jobId = ++currentJobId;
     try {
       if (!tts || currentModel !== modelName) {
@@ -158,7 +165,7 @@
         ? normalizeText(rawText)
         : rawText.replace(/\s+/g, " ").trim();
 
-      const chunks = splitChunks(processedText, modelName.startsWith("v59"));
+      const chunks = splitChunks(processedText, modelName.startsWith("v59"), chunkMode);
       const sampleRate = tts.sampleRate || 24000;
 
       const effectiveSpeed = Math.max(0.5, Math.min(2.5, speed / pitch));
