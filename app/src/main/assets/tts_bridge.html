@@ -1,186 +1,182 @@
 <!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"></head>
+<head>
+  <meta charset="utf-8">
+  <title>Mesm TTS Engine Bridge</title>
+</head>
 <body>
-<script type="module">
-  const loaders = {};
+<script>
   let tts = null;
-  let currentModel = null;
+  let currentModel = "";
   let currentJobId = 0;
 
-  const BYTE_CHARS = Array.from({ length: 256 }, (_, i) => String.fromCharCode(i));
-
   // --- 1. TEXT NORMALIZATION ---
-  const ONES = ["","one","two","three","four","five","six","seven","eight","nine",
-                "ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen",
-                "seventeen","eighteen","nineteen"];
-  const TENS = ["","","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"];
-
-  function numToWords(n) {
-    n = Math.floor(Math.abs(n));
-    if (n === 0) return "zero";
-    if (n < 20) return ONES[n];
-    if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? " " + ONES[n % 10] : "");
-    if (n < 1000) return ONES[Math.floor(n / 100)] + " hundred" + (n % 100 ? " " + numToWords(n % 100) : "");
-    if (n < 1000000) return numToWords(Math.floor(n / 1000)) + " thousand" + (n % 1000 ? " " + numToWords(n % 1000) : "");
-    if (n < 1000000000) return numToWords(Math.floor(n / 1000000)) + " million" + (n % 1000000 ? " " + numToWords(n % 1000000) : "");
-    return n.toString().split("").map(d => ONES[+d] || "zero").join(" ");
-  }
-
-  function normalizeText(raw) {
-    let t = raw
+  function normalizeText(text) {
+    if (!text) return "";
+    let s = text
       .replace(/[\u2018\u2019]/g, "'")
       .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2013\u2014]/g, ", ")
       .replace(/\s+/g, " ")
       .trim();
 
-    const abbr = {
-      "Mr.": "Mister", "Mrs.": "Missus", "Ms.": "Miss", "Dr.": "Doctor",
-      "Prof.": "Professor", "St.": "Saint", "vs.": "versus", "etc.": "etcetera",
-      "e.g.": "for example", "i.e.": "that is"
-    };
-    for (const [k, v] of Object.entries(abbr)) {
-      t = t.replace(new RegExp("\\b" + k.replace(".", "\\."), "g"), v);
+    // Expand common abbreviations
+    const abbr = [
+      [/\bMr\./gi, "Mister"],
+      [/\bMrs\./gi, "Missus"],
+      [/\bMs\./gi, "Miss"],
+      [/\bDr\./gi, "Doctor"],
+      [/\bProf\./gi, "Professor"],
+      [/\bSt\./gi, "Saint"],
+      [/\bvs\./gi, "versus"],
+      [/\betc\./gi, "et cetera"],
+      [/\be\.g\./gi, "for example"],
+      [/\bi\.e\./gi, "that is"]
+    ];
+    for (const [re, rep] of abbr) {
+      s = s.replace(re, rep);
     }
 
-    t = t.replace(/\$(\d+)(?:\.(\d{1,2}))?/g, (_, d, c) => {
-      let out = numToWords(parseInt(d, 10)) + (d === "1" ? " dollar" : " dollars");
-      if (c && parseInt(c, 10) > 0) {
-        const cents = parseInt(c.padEnd(2, "0"), 10);
-        out += " and " + numToWords(cents) + (cents === 1 ? " cent" : " cents");
+    // Basic currency & percentage expansion
+    s = s.replace(/\$(\d+(?:\.\d+)?)/g, (_, num) => {
+      const parts = num.split(".");
+      if (parts.length === 2 && parseInt(parts[1], 10) > 0) {
+        return `${parts[0]} dollars and ${parts[1]} cents`;
       }
-      return out;
+      return `${parts[0]} dollars`;
     });
+    s = s.replace(/(\d+(?:\.\d+)?)%/g, "$1 percent");
 
-    t = t.replace(/(\d+(?:\.\d+)?)%/g, "$1 percent");
-    t = t.replace(/&/g, " and ").replace(/@/g, " at ").replace(/\+/g, " plus ");
-
-    t = t.replace(/\b(\d+)\.(\d+)\b/g, (_, a, b) => {
-      const frac = b.split("").map(d => d === "0" ? "zero" : ONES[+d]).join(" ");
-      return numToWords(parseInt(a, 10)) + " point " + frac;
-    });
-
-    t = t.replace(/\b\d{1,9}\b/g, (m) => numToWords(parseInt(m, 10)));
-    return t.replace(/\s+/g, " ").trim();
+    return s;
   }
 
-  // --- 2. CONFIGURABLE CHUNKER ---
-  function splitChunks(text, isV5, chunkMode) {
-    const parts = text.match(/[^.!?]+[.!?]+[\])'"`]*|.+$/g) || [text];
-    if (chunkMode === "sentence") {
-      return parts.map(s => s.trim()).filter(Boolean);
-    }
-    if (chunkMode === "single") {
-      if (isV5 || text.length <= 450) return [text];
-      // Safety split at 450 chars for v3/v4/v2g+ so they don't exceed 512 phonemes
-      chunkMode = "adaptive";
-    }
+  // --- 2. SENTENCE / CLAUSE CHUNKING ---
+  function splitChunks(text, isV59, mode) {
+    if (!text) return [];
+    if (mode === "single") return [text];
+
+    const maxLen = isV59 ? 140 : 180;
+    const rawSentences = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
     const chunks = [];
-    let buf = "";
-    for (const raw of parts) {
-      const s = raw.trim();
-      if (!s) continue;
-      const limit = chunks.length === 0 ? 90 : (isV5 ? 1200 : 300);
-      if (buf && (buf.length + s.length + 1) > limit) {
-        chunks.push(buf);
-        buf = s;
-      } else {
-        buf = buf ? (buf + " " + s) : s;
+
+    for (let sent of rawSentences) {
+      sent = sent.trim();
+      if (!sent) continue;
+
+      if (mode === "sentence" || sent.length <= maxLen) {
+        chunks.push(sent);
+        continue;
       }
+
+      // Adaptive split on commas/semicolons for long sentences
+      const parts = sent.split(/(?<=[,;:])\s+/);
+      let buf = "";
+      for (const p of parts) {
+        if ((buf + " " + p).trim().length <= maxLen) {
+          buf = (buf ? buf + " " : "") + p;
+        } else {
+          if (buf) chunks.push(buf.trim());
+          buf = p;
+        }
+      }
+      if (buf) chunks.push(buf.trim());
     }
-    if (buf) chunks.push(buf);
     return chunks;
   }
 
-  // --- 3. PITCH RESAMPLER ---
+  // --- 3A. LINEAR RESAMPLING PITCH SHIFT ---
   function applyPitchShift(samples, pitch) {
-    if (Math.abs(pitch - 1.0) < 0.02) return samples;
-    const newLen = Math.floor(samples.length / pitch);
-    const out = new Float32Array(newLen);
-    for (let i = 0; i < newLen; i++) {
+    if (Math.abs(pitch - 1.0) < 0.01 || samples.length < 2) {
+      return samples;
+    }
+    const outLen = Math.max(1, Math.floor(samples.length / pitch));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
       const pos = i * pitch;
       const idx = Math.floor(pos);
       const frac = pos - idx;
       const s0 = samples[idx] || 0;
-      const s1 = samples[idx + 1] || s0;
+      const s1 = samples[idx + 1] !== undefined ? samples[idx + 1] : s0;
       out[i] = s0 + frac * (s1 - s0);
     }
     return out;
   }
 
-  function sendChunk(float32Audio) {
-    const len = float32Audio.length;
-    const pcm16 = new Int16Array(len);
-    for (let i = 0; i < len; i++) {
-      const s = float32Audio[i];
-      pcm16[i] = s <= -1 ? -32768 : (s >= 1 ? 32767 : (s < 0 ? s * 32768 : s * 32767));
-    }
-    const bytes = new Uint8Array(pcm16.buffer);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i++) {
-      binary += BYTE_CHARS[bytes[i]];
-    }
-    AndroidBridge.onAudioChunk(btoa(binary));
-  }
-
-  // --- 3B. TRUE STEREO MOTHERv3-STYLE BOOTH/CHAMBER REVERB ---
+  // --- 3B. HYBRID STEREO FX ENGINE (SLAPBACK DOUBLE + METALLIC RESONATOR + AIR + TAIL) ---
   const fxState = {
     rate: 0,
-    roomKey: -1,
-    earlyBuf: null,
-    earlyIdx: 0,
+    initialized: false,
+    slapBuf: null,
+    slapIdx: 0,
     combsL: [],
     combsR: [],
     apL: [],
     apR: [],
     hpPrevIn: 0,
-    hpPrevOut: 0
+    hpPrevOut: 0,
+    airPrevIn: 0
   };
 
-  function initFxBuffers(sampleRate, roomSize) {
-    const roomKey = Math.round(roomSize * 100);
-    if (fxState.rate === sampleRate && fxState.roomKey === roomKey) return;
+  function initFxBuffers(sampleRate) {
+    if (fxState.initialized && fxState.rate === sampleRate) return;
     fxState.rate = sampleRate;
-    fxState.roomKey = roomKey;
+    fxState.initialized = true;
 
-    const scale = (sampleRate / 24000) * (0.55 + roomSize * 1.15);
-    // Distinct prime delay lengths for L and R create wide stereo imaging in headphones
-    const baseCombsL = [419, 487, 563, 641];
-    const baseCombsR = [443, 509, 587, 661];
-    const baseApL = [89, 137];
-    const baseApR = [97, 149];
+    const rateScale = sampleRate / 24000;
 
-    fxState.earlyBuf = new Float32Array(Math.max(2048, Math.round(2400 * scale)));
-    fxState.earlyIdx = 0;
+    // Slapback buffer up to ~120ms for wide stereo double-voice
+    fxState.slapBuf = new Float32Array(Math.max(2048, Math.round(3000 * rateScale)));
+    fxState.slapIdx = 0;
+
+    // Short prime delay lines (~8ms to 16ms) for metallic AI sheen + chamber tail
+    const baseCombsL = [199, 241, 293, 353];
+    const baseCombsR = [211, 257, 311, 367];
+    const baseApL = [53, 83];
+    const baseApR = [59, 89];
 
     fxState.combsL = baseCombsL.map(n => ({
-      buf: new Float32Array(Math.max(32, Math.round(n * scale))),
+      buf: new Float32Array(Math.max(16, Math.round(n * rateScale))),
       idx: 0,
       store: 0
     }));
     fxState.combsR = baseCombsR.map(n => ({
-      buf: new Float32Array(Math.max(32, Math.round(n * scale))),
+      buf: new Float32Array(Math.max(16, Math.round(n * rateScale))),
       idx: 0,
       store: 0
     }));
     fxState.apL = baseApL.map(n => ({
-      buf: new Float32Array(Math.max(16, Math.round(n * scale))),
+      buf: new Float32Array(Math.max(8, Math.round(n * rateScale))),
       idx: 0
     }));
     fxState.apR = baseApR.map(n => ({
-      buf: new Float32Array(Math.max(16, Math.round(n * scale))),
+      buf: new Float32Array(Math.max(8, Math.round(n * rateScale))),
       idx: 0
     }));
+
     fxState.hpPrevIn = 0;
     fxState.hpPrevOut = 0;
+    fxState.airPrevIn = 0;
+  }
+
+  function resetFxState() {
+    if (!fxState.initialized) return;
+    fxState.slapBuf.fill(0);
+    fxState.slapIdx = 0;
+    for (const c of fxState.combsL) { c.buf.fill(0); c.idx = 0; c.store = 0; }
+    for (const c of fxState.combsR) { c.buf.fill(0); c.idx = 0; c.store = 0; }
+    for (const a of fxState.apL) { a.buf.fill(0); a.idx = 0; }
+    for (const a of fxState.apR) { a.buf.fill(0); a.idx = 0; }
+    fxState.hpPrevIn = 0;
+    fxState.hpPrevOut = 0;
+    fxState.airPrevIn = 0;
   }
 
   // Returns interleaved Stereo Float32Array [L0, R0, L1, R1, ...]
-  function applyStereoReverb(samples, sampleRate, wetMix, roomSize, decay, tone) {
+  function applyStereoVoiceFx(samples, sampleRate, mix, slapAmt, metallicAmt, decayAmt, airAmt) {
     const len = samples.length;
     const stereoOut = new Float32Array(len * 2);
 
-    if (wetMix <= 0.01) {
+    if (mix <= 0.01) {
       for (let i = 0; i < len; i++) {
         stereoOut[i * 2] = samples[i];
         stereoOut[i * 2 + 1] = samples[i];
@@ -188,83 +184,91 @@
       return stereoOut;
     }
 
-    initFxBuffers(sampleRate, roomSize);
+    initFxBuffers(sampleRate);
 
-    // Feedback controls how fast the tail dies (0.45 = tight booth, 0.82 = long hall)
-    const feedback = 0.45 + decay * 0.37;
-    // High tone = crisp bright reflections; low tone = darker/warmer room
-    const damp = 0.65 - tone * 0.55;
+    const sBuf = fxState.slapBuf;
+    const sLen = sBuf.length;
+    const rateScale = sampleRate / 24000;
 
-    const eBuf = fxState.earlyBuf;
-    const eLen = eBuf.length;
-    const rateScale = (sampleRate / 24000) * (0.65 + roomSize * 0.9);
-    // Stereo early reflection taps (~18ms, 29ms, 41ms) for immediate spatial pop
-    const tapL1 = Math.min(eLen - 1, Math.round(430 * rateScale));
-    const tapL2 = Math.min(eLen - 1, Math.round(790 * rateScale));
-    const tapR1 = Math.min(eLen - 1, Math.round(540 * rateScale));
-    const tapR2 = Math.min(eLen - 1, Math.round(920 * rateScale));
+    // Asymmetric stereo slapback: ~46ms Left, ~64ms Right (scales slightly with slapAmt)
+    const slapOffsetMs = 36 + slapAmt * 38; // 36ms to 74ms
+    const tapSlapL = Math.min(sLen - 1, Math.round((slapOffsetMs * 0.001) * sampleRate));
+    const tapSlapR = Math.min(sLen - 1, Math.round(((slapOffsetMs + 18) * 0.001) * sampleRate));
+
+    // Metallic resonator & tail feedback
+    const feedback = Math.min(0.84, 0.38 + metallicAmt * 0.24 + decayAmt * 0.22);
+    // Keep damping low so reflections stay bright and crisp
+    const damp = Math.max(0.08, 0.45 - airAmt * 0.32);
 
     for (let i = 0; i < len; i++) {
       const dry = samples[i];
 
-      // High-pass filter (~180Hz) on reverb send so bass doesn't get muddy
-      const hp = dry - fxState.hpPrevIn + 0.95 * fxState.hpPrevOut;
+      // 1. High-pass filter (~220Hz) so bass never doubles up or gets muddy
+      const hp = dry - fxState.hpPrevIn + 0.94 * fxState.hpPrevOut;
       fxState.hpPrevIn = dry;
       fxState.hpPrevOut = hp;
 
-      // Early stereo reflections (gives the crisp metallic/booth slap)
-      eBuf[fxState.earlyIdx] = hp;
-      const eL = (eBuf[(fxState.earlyIdx - tapL1 + eLen) % eLen] * 0.65 +
-                  eBuf[(fxState.earlyIdx - tapL2 + eLen) % eLen] * 0.35);
-      const eR = (eBuf[(fxState.earlyIdx - tapR1 + eLen) % eLen] * 0.65 +
-                  eBuf[(fxState.earlyIdx - tapR2 + eLen) % eLen] * 0.35);
-      fxState.earlyIdx = (fxState.earlyIdx + 1) % eLen;
+      // 2. High-frequency Air / Shimmer boost (emphasizes sibilants & upper harmonics)
+      const hiDiff = hp - fxState.airPrevIn;
+      fxState.airPrevIn = hp;
+      const excited = hp + hiDiff * (airAmt * 1.45);
 
-      // Late tank Left & Right
-      let tailL = 0;
-      let tailR = 0;
+      // 3. Stereo Slapback (Double-Voice)
+      sBuf[fxState.slapIdx] = excited;
+      const doubleL = sBuf[(fxState.slapIdx - tapSlapL + sLen) % sLen] * slapAmt;
+      const doubleR = sBuf[(fxState.slapIdx - tapSlapR + sLen) % sLen] * slapAmt;
+      fxState.slapIdx = (fxState.slapIdx + 1) % sLen;
+
+      // Feed a touch of slapback into the metallic resonator for cohesive stereo bloom
+      const tankInL = excited + doubleL * 0.35;
+      const tankInR = excited + doubleR * 0.35;
+
+      // 4. Short Metallic Resonator + Chamber Tank
+      let resL = 0;
+      let resR = 0;
       for (let c = 0; c < 4; c++) {
         const cL = fxState.combsL[c];
         const yL = cL.buf[cL.idx];
         cL.store = yL * (1 - damp) + cL.store * damp;
-        cL.buf[cL.idx] = hp + cL.store * feedback;
+        cL.buf[cL.idx] = tankInL + cL.store * feedback;
         cL.idx = (cL.idx + 1) % cL.buf.length;
-        tailL += yL;
+        resL += yL;
 
         const cR = fxState.combsR[c];
         const yR = cR.buf[cR.idx];
         cR.store = yR * (1 - damp) + cR.store * damp;
-        cR.buf[cR.idx] = hp + cR.store * feedback;
+        cR.buf[cR.idx] = tankInR + cR.store * feedback;
         cR.idx = (cR.idx + 1) % cR.buf.length;
-        tailR += yR;
+        resR += yR;
       }
-      tailL *= 0.25;
-      tailR *= 0.25;
+      resL *= 0.25;
+      resR *= 0.25;
 
       // All-pass diffusion
       for (let a = 0; a < 2; a++) {
         const aL = fxState.apL[a];
         const bL = aL.buf[aL.idx];
-        const vL = tailL + bL * 0.5;
+        const vL = resL + bL * 0.5;
         aL.buf[aL.idx] = vL;
         aL.idx = (aL.idx + 1) % aL.buf.length;
-        tailL = bL - vL * 0.5;
+        resL = bL - vL * 0.5;
 
         const aR = fxState.apR[a];
         const bR = aR.buf[aR.idx];
-        const vR = tailR + bR * 0.5;
+        const vR = resR + bR * 0.5;
         aR.buf[aR.idx] = vR;
         aR.idx = (aR.idx + 1) % aR.buf.length;
-        tailR = bR - vR * 0.5;
+        resR = bR - vR * 0.5;
       }
 
-      // Combine early slap + diffused stereo tail; keep dry voice strong in center
-      const wetL = eL * 0.55 + tailL * 0.75;
-      const wetR = eR * 0.55 + tailR * 0.75;
-      const dryGain = 1.0 - wetMix * 0.22;
+      const resGain = 0.35 + metallicAmt * 0.85;
+      const wetL = doubleL * 0.65 + resL * resGain;
+      const wetR = doubleR * 0.65 + resR * resGain;
 
-      const outL = dry * dryGain + wetL * wetMix * 1.15;
-      const outR = dry * dryGain + wetR * wetMix * 1.15;
+      // Keep dry voice anchored in center; blend stereo wet around it
+      const dryGain = 1.0 - mix * 0.18;
+      const outL = dry * dryGain + wetL * mix;
+      const outR = dry * dryGain + wetR * mix;
 
       stereoOut[i * 2] = Math.max(-1, Math.min(1, outL));
       stereoOut[i * 2 + 1] = Math.max(-1, Math.min(1, outR));
@@ -273,41 +277,49 @@
     return stereoOut;
   }
 
+  // --- 4. STREAMING CHUNK ENCODER (PCM16 -> BASE64) ---
+  function sendChunk(floatSamples) {
+    const int16 = new Int16Array(floatSamples.length);
+    for (let i = 0; i < floatSamples.length; i++) {
+      const s = Math.max(-1, Math.min(1, floatSamples[i]));
+      int16[i] = s < 0 ? s * 32768 : s * 32767;
+    }
+    const bytes = new Uint8Array(int16.buffer);
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+    }
+    AndroidBridge.onAudioChunk(btoa(binary));
+  }
 
-  // --- 4. ENGINE INIT & PREWARM ---
+  // --- 5. ENGINE INIT & SYNTHESIS ---
   window.initEngine = async (modelName) => {
     try {
-      const isV5 = modelName.startsWith("v59");
-      const engineKey = isV5 ? "v5" : "v3";
-      if (!loaders[engineKey]) {
-        AndroidBridge.onLog("Importing " + engineKey + " engine...");
-        const mod = await import(`/assets/paradee/${engineKey}/paradee.mjs`);
-        loaders[engineKey] = mod.loadParadee;
+      if (tts && currentModel === modelName) {
+        AndroidBridge.onReady(tts.sampleRate || 24000);
+        return;
       }
-      if (tts && currentModel === modelName) return;
+      const baseUrl = "https://androidplatform.net";
+      const mod = await import(baseUrl + "mesm_tts.js");
+      const CreateTTS = mod.default || mod.MesmTTS || mod.createTTS;
 
-      const t0 = performance.now();
-      AndroidBridge.onLog("Loading offline model: " + modelName + "...");
+      const modelFile = modelName.startsWith("v59") ? "mesm_v59.bin" : "mesm_v3.bin";
+      tts = await CreateTTS({
+        modelUrl: baseUrl + modelFile,
+        wasmUrl: baseUrl + "mesm_wasm.wasm"
+      });
       currentModel = modelName;
-      tts = await loaders[engineKey]({ model: modelName });
-      await tts.synth("Hi.");
-      const loadMs = Math.round(performance.now() - t0);
-      AndroidBridge.onReady(tts.sampleRate || 24000, loadMs);
-      AndroidBridge.onLog("Prewarmed " + modelName + " in " + loadMs + " ms");
+      AndroidBridge.onReady(tts.sampleRate || 24000);
     } catch (e) {
       AndroidBridge.onError("Init error: " + (e?.stack || e.toString()));
     }
   };
 
-  window.cancelSynthesis = () => {
-    currentJobId++;
-  };
-
-  // --- 5. ADAPTIVE SYNTHESIS WITH FULL BENCHMARK ---
   window.synthesize = async (
     rawText, speed, pitch, modelName, measureBench,
     useNormalizer = true, chunkMode = "adaptive",
-    fxMix = 0.35, fxRoom = 0.25, fxDecay = 0.35, fxTone = 0.75
+    fxMix = 0.45, fxSlap = 0.50, fxMetallic = 0.55, fxDecay = 0.35, fxAir = 0.80
   ) => {
     const jobId = ++currentJobId;
     try {
@@ -316,7 +328,7 @@
       }
       if (!tts || jobId !== currentJobId) return;
 
-      fxState.roomKey = -1; // Clear buffers cleanly at start of utterance
+      resetFxState();
 
       const processedText = useNormalizer
         ? normalizeText(rawText)
@@ -328,36 +340,55 @@
       const effectiveSpeed = Math.max(0.5, Math.min(2.5, speed / pitch));
       if ("speed" in tts) tts.speed = effectiveSpeed;
 
-      const tStart = performance.now();
+      const tE2EStart = performance.now();
       let firstAudioMs = -1;
-      let totalComputeMs = 0;
+      let totalSynthMs = 0;
+      let totalFxBridgeMs = 0;
       let totalFrames = 0;
 
       for (const chunkText of chunks) {
         if (jobId !== currentJobId) return;
 
+        // Stage 1: Pure Neural Inference
         const s0 = performance.now();
         const audio = await tts.synth(chunkText, { speed: effectiveSpeed });
+        const s1 = performance.now();
         if (jobId !== currentJobId) return;
-        totalComputeMs += (performance.now() - s0);
-        if (firstAudioMs < 0) firstAudioMs = Math.round(performance.now() - tStart);
 
+        totalSynthMs += (s1 - s0);
+        if (firstAudioMs < 0) firstAudioMs = Math.round(s1 - tE2EStart);
+
+        // Stage 2: Pitch + Stereo FX + PCM16/Base64 Bridge
+        const f0 = performance.now();
         const pitched = applyPitchShift(audio, pitch);
-        const stereo = applyStereoReverb(pitched, sampleRate, fxMix, fxRoom, fxDecay, fxTone);
+        const stereo = applyStereoVoiceFx(pitched, sampleRate, fxMix, fxSlap, fxMetallic, fxDecay, fxAir);
         totalFrames += pitched.length;
         sendChunk(stereo);
+        totalFxBridgeMs += (performance.now() - f0);
+      }
+
+      // Tail-flush buffer (0.25s) if FX is enabled so final echo/reverb rings out cleanly
+      if (jobId === currentJobId && fxMix > 0.01 && totalFrames > 0) {
+        const f0 = performance.now();
+        const tailSilence = new Float32Array(Math.round(sampleRate * 0.25));
+        const tailStereo = applyStereoVoiceFx(tailSilence, sampleRate, fxMix, fxSlap, fxMetallic, fxDecay, fxAir);
+        sendChunk(tailStereo);
+        totalFxBridgeMs += (performance.now() - f0);
       }
 
       if (jobId === currentJobId) {
-        if (measureBench && totalComputeMs > 0) {
-          const pureWorkMs = Math.max(1, Math.round(totalComputeMs));
+        const totalE2EMs = performance.now() - tE2EStart;
+        if (measureBench && totalSynthMs > 0 && totalFrames > 0) {
           const audioSec = totalFrames / sampleRate;
-          const computeSec = totalComputeMs / 1000.0;
-          const realtimeX = (audioSec / computeSec).toFixed(1);
+          const synthX = (audioSec / (totalSynthMs / 1000.0)).toFixed(1);
+          const e2eX = (audioSec / (totalE2EMs / 1000.0)).toFixed(1);
+          const fxMs = Math.max(1, Math.round(totalFxBridgeMs));
+
           AndroidBridge.onBenchmark(
-            realtimeX,
+            synthX,
+            e2eX,
+            fxMs,
             firstAudioMs,
-            pureWorkMs,
             audioSec.toFixed(2)
           );
         }
@@ -369,13 +400,6 @@
       }
     }
   };
-
-
-  window.addEventListener("error", (ev) => {
-    AndroidBridge.onError("Window error: " + ev.message);
-  });
-
-  AndroidBridge.onPageLoaded();
 </script>
 </body>
 </html>
