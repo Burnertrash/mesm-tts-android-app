@@ -123,12 +123,13 @@
     AndroidBridge.onAudioChunk(btoa(binary));
   }
 
-  // --- 3B. HYBRID STEREO FX ENGINE (SLAPBACK DOUBLE + METALLIC RESONATOR + AIR + TAIL) ---
+  // --- 3B. HYBRID STEREO FX ENGINE (MICRO-DOUBLER + STEREO CHORUS + METALLIC RESONATOR + AIR) ---
   const fxState = {
     rate: 0,
     initialized: false,
     slapBuf: null,
     slapIdx: 0,
+    lfoPhase: 0,
     combsL: [],
     combsR: [],
     apL: [],
@@ -145,15 +146,16 @@
 
     const rateScale = sampleRate / 24000;
 
-    // Slapback buffer up to ~125ms for wide stereo double-voice
-    fxState.slapBuf = new Float32Array(Math.max(2048, Math.round(3000 * rateScale)));
+    // Short buffer (~60ms max) for tight robotic micro-doubling & stereo chorus
+    fxState.slapBuf = new Float32Array(Math.max(1024, Math.round(1500 * rateScale)));
     fxState.slapIdx = 0;
+    fxState.lfoPhase = 0;
 
-    // Short prime delay lines (~8ms to 16ms) for metallic AI sheen + chamber tail
-    const baseCombsL = [199, 241, 293, 353];
-    const baseCombsR = [211, 257, 311, 367];
-    const baseApL = [53, 83];
-    const baseApR = [59, 89];
+    // Tight metallic prime delay lines (~6ms to 13ms) for that crisp AI sheen
+    const baseCombsL = [149, 181, 223, 271];
+    const baseCombsR = [163, 197, 239, 283];
+    const baseApL = [41, 67];
+    const baseApR = [47, 73];
 
     fxState.combsL = baseCombsL.map(n => ({
       buf: new Float32Array(Math.max(16, Math.round(n * rateScale))),
@@ -183,6 +185,7 @@
     if (!fxState.initialized) return;
     fxState.slapBuf.fill(0);
     fxState.slapIdx = 0;
+    fxState.lfoPhase = 0;
     for (const c of fxState.combsL) { c.buf.fill(0); c.idx = 0; c.store = 0; }
     for (const c of fxState.combsR) { c.buf.fill(0); c.idx = 0; c.store = 0; }
     for (const a of fxState.apL) { a.buf.fill(0); a.idx = 0; }
@@ -190,6 +193,15 @@
     fxState.hpPrevIn = 0;
     fxState.hpPrevOut = 0;
     fxState.airPrevIn = 0;
+  }
+
+  function readInterp(buf, idxFloat, len) {
+    let pos = idxFloat % len;
+    if (pos < 0) pos += len;
+    const i0 = Math.floor(pos);
+    const i1 = (i0 + 1) % len;
+    const frac = pos - i0;
+    return buf[i0] + frac * (buf[i1] - buf[i0]);
   }
 
   // Returns interleaved Stereo Float32Array [L0, R0, L1, R1, ...]
@@ -210,40 +222,45 @@
     const sBuf = fxState.slapBuf;
     const sLen = sBuf.length;
 
-    // Asymmetric stereo slapback: ~36-74ms Left, +18ms Right
-    const slapOffsetMs = 36 + slapAmt * 38;
-    const tapSlapL = Math.min(sLen - 1, Math.round((slapOffsetMs * 0.001) * sampleRate));
-    const tapSlapR = Math.min(sLen - 1, Math.round(((slapOffsetMs + 18) * 0.001) * sampleRate));
+    // Tight micro-doubler offsets: ~13ms Left, ~21ms Right (fuses into metallic stereo width!)
+    const baseTapL = (0.013 + slapAmt * 0.008) * sampleRate;
+    const baseTapR = (0.021 + slapAmt * 0.011) * sampleRate;
+    // Subtle L/R stereo chorus modulation (~2.4 Hz) for AI shimmer
+    const lfoInc = (2 * Math.PI * 2.4) / sampleRate;
+    const modDepth = (0.0012 + slapAmt * 0.0018) * sampleRate;
 
-    // Metallic resonator & tail feedback
-    const feedback = Math.min(0.84, 0.38 + metallicAmt * 0.24 + decayAmt * 0.22);
-    // Low damping keeps reflections bright and crisp when Air is high
-    const damp = Math.max(0.08, 0.45 - airAmt * 0.32);
+    // Higher metallic resonator feedback for authentic AI ring
+    const feedback = Math.min(0.86, 0.44 + metallicAmt * 0.26 + decayAmt * 0.18);
+    // Keep damping very low so upper harmonics sparkle
+    const damp = Math.max(0.05, 0.36 - airAmt * 0.28);
 
     for (let i = 0; i < len; i++) {
       const dry = samples[i];
 
-      // 1. High-pass filter (~220Hz) so bass never doubles up or gets muddy
-      const hp = dry - fxState.hpPrevIn + 0.94 * fxState.hpPrevOut;
+      // 1. High-pass (~280Hz) so low voice fundamentals stay tight and punchy
+      const hp = dry - fxState.hpPrevIn + 0.925 * fxState.hpPrevOut;
       fxState.hpPrevIn = dry;
       fxState.hpPrevOut = hp;
 
-      // 2. High-frequency Air / Shimmer boost (emphasizes sibilants & upper harmonics)
+      // 2. Crisp Air / Presence boost (4kHz–10kHz sheen)
       const hiDiff = hp - fxState.airPrevIn;
       fxState.airPrevIn = hp;
-      const excited = hp + hiDiff * (airAmt * 1.45);
+      const excited = hp + hiDiff * (0.45 + airAmt * 1.65);
 
-      // 3. Stereo Slapback (Double-Voice)
+      // 3. Modulated Stereo Micro-Doubler (Chorus + Haas Stereo Width)
+      fxState.lfoPhase += lfoInc;
+      if (fxState.lfoPhase > 6.2831853) fxState.lfoPhase -= 6.2831853;
+      const mod = Math.sin(fxState.lfoPhase) * modDepth;
+
       sBuf[fxState.slapIdx] = excited;
-      const doubleL = sBuf[(fxState.slapIdx - tapSlapL + sLen) % sLen] * slapAmt;
-      const doubleR = sBuf[(fxState.slapIdx - tapSlapR + sLen) % sLen] * slapAmt;
+      const doubleL = readInterp(sBuf, fxState.slapIdx - (baseTapL + mod), sLen) * slapAmt;
+      const doubleR = readInterp(sBuf, fxState.slapIdx - (baseTapR - mod), sLen) * slapAmt;
       fxState.slapIdx = (fxState.slapIdx + 1) % sLen;
 
-      // Feed a touch of slapback into the metallic resonator for cohesive stereo bloom
-      const tankInL = excited + doubleL * 0.35;
-      const tankInR = excited + doubleR * 0.35;
+      // 4. Short Metallic Comb Tank
+      const tankInL = excited * 0.75 + doubleL * 0.55;
+      const tankInR = excited * 0.75 + doubleR * 0.55;
 
-      // 4. Short Metallic Resonator + Chamber Tank
       let resL = 0;
       let resR = 0;
       for (let c = 0; c < 4; c++) {
@@ -281,14 +298,16 @@
         resR = bR - vR * 0.5;
       }
 
-      const resGain = 0.35 + metallicAmt * 0.85;
-      const wetL = doubleL * 0.65 + resL * resGain;
-      const wetR = doubleR * 0.65 + resR * resGain;
+      const resGain = 0.45 + metallicAmt * 0.95;
+      const wetL = doubleL * 0.80 + resL * resGain;
+      const wetR = doubleR * 0.80 + resR * resGain;
 
-      // Keep dry voice anchored in center; blend stereo wet around it
-      const dryGain = 1.0 - mix * 0.18;
-      const outL = dry * dryGain + wetL * mix;
-      const outR = dry * dryGain + wetR * mix;
+      // Also add subtle Air presence directly to dry voice so sibilants match Clip 1
+      const dryBright = dry + hiDiff * (airAmt * 0.35 * mix);
+      const dryGain = 1.0 - mix * 0.22;
+
+      const outL = dryBright * dryGain + wetL * mix;
+      const outR = dryBright * dryGain + wetR * mix;
 
       stereoOut[i * 2] = Math.max(-1, Math.min(1, outL));
       stereoOut[i * 2 + 1] = Math.max(-1, Math.min(1, outR));
@@ -296,6 +315,7 @@
 
     return stereoOut;
   }
+
 
   // --- 4. ENGINE INIT & PREWARM ---
   window.initEngine = async (modelName) => {
